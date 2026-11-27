@@ -1,0 +1,6 @@
+# Local sensitive configuration files (never commit credentials)
+config/mail.php
+.env
+
+# Composer dependencies (if installed)
+vendor/

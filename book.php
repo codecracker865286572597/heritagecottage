@@ -10,6 +10,7 @@ require_once __DIR__ . '/config/database.php';
 require_once __DIR__ . '/includes/helpers.php';
 require_once __DIR__ . '/includes/csrf.php';
 require_once __DIR__ . '/includes/booking_functions.php';
+require_once __DIR__ . '/includes/notification_functions.php';
 
 $error = '';
 $preselectedRoomTypeId = (int)($_GET['room_type_id'] ?? 0);
@@ -84,6 +85,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($reservationResult['success']) {
                 // Store preference in session for confirmation screen
                 $_SESSION['last_payment_choice'] = $paymentChoice;
+
+                // Module 4: Send booking confirmation notification (non-fatal – never blocks booking)
+                try {
+                    send_booking_confirmation($pdo, (int)$reservationResult['booking_id']);
+                } catch (Throwable $notifEx) {
+                    error_log('Booking confirmation notification error: ' . $notifEx->getMessage());
+                }
+
                 header('Location: booking-confirmation.php?ref=' . urlencode($reservationResult['booking_reference']));
                 exit;
             } else {
@@ -414,15 +423,20 @@ require_once __DIR__ . '/includes/header.php';
                         </div>
                     </label>
 
+                    <?php 
+                        $activeElectronicMethods = array_filter($paymentMethods, function($m) {
+                            return in_array($m['method_type'], ['mobile_money', 'bank_transfer'], true);
+                        });
+                    ?>
                     <label class="radio-option">
                         <input type="radio" name="payment_choice" value="manual_transfer">
                         <div>
                             <strong>Mobile Money / Bank Transfer</strong>
                             <div style="font-size: 0.82rem; color: var(--muted);">
-                                <?php if (!empty($paymentMethods)): ?>
-                                    Accepted channels: <strong><?= implode(', ', array_map(function($m){ return e($m['method_name']); }, $paymentMethods)) ?></strong>. Details displayed on confirmation.
+                                <?php if (!empty($activeElectronicMethods)): ?>
+                                    Accepted channels: <strong><?= implode(', ', array_map(function($m){ return e($m['method_name']); }, $activeElectronicMethods)) ?></strong>. Details displayed on confirmation.
                                 <?php else: ?>
-                                    Receive official hotel payment details on your confirmation page to pay in advance.
+                                    Advance electronic transfer details can be arranged with hotel reception upon booking.
                                 <?php endif; ?>
                             </div>
                         </div>

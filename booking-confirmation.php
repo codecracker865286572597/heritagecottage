@@ -267,10 +267,16 @@ require_once __DIR__ . '/includes/header.php';
 
                 <!-- Action Buttons -->
                 <div style="margin-top: 32px; display: flex; gap: 14px; justify-content: center; flex-wrap: wrap;">
+                    <a href="voucher.php?ref=<?= e($booking['booking_reference']) ?>" target="_blank" class="btn" style="background: var(--primary); color: #fff;">
+                        🎫 Download Check-In Voucher
+                    </a>
+                    <a href="invoice.php?ref=<?= e($booking['booking_reference']) ?>" target="_blank" class="btn-print">
+                        🧾 View Booking Folio / Receipt
+                    </a>
                     <button type="button" class="btn-print" onclick="window.print()">
-                        &#128438; Print / Save Confirmation
+                        &#128438; Print Confirmation
                     </button>
-                    <a href="index.html#home" class="btn btn-home">Return to Home</a>
+                    <a href="index.html#home" class="btn btn-home" style="background: transparent; color: var(--primary); border: 1.5px solid var(--primary);">Return to Home</a>
                 </div>
 
             <?php endif; ?>

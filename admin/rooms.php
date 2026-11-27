@@ -6,9 +6,11 @@
 
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../includes/auth.php';
+require_once __DIR__ . '/../includes/operations_functions.php';
 
 // Strictly enforce authentication before processing any requests
 require_admin_login();
+$currentAdmin = get_current_admin();
 
 $action = $_GET['action'] ?? 'list';
 $error = '';
@@ -206,15 +208,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $targetTypeId = (int)($_POST['room_type_id'] ?? 0);
         $newStatus = $_POST['status'] ?? 'active';
 
-        if ($targetRoomId > 0 && in_array($newStatus, ['active', 'maintenance', 'inactive'], true)) {
-            try {
-                $stmt = $pdo->prepare('UPDATE rooms SET status = :status WHERE room_id = :room_id');
-                $stmt->execute([':status' => $newStatus, ':room_id' => $targetRoomId]);
-                set_flash('success', 'Room status updated to ' . ucfirst($newStatus) . '.');
-            } catch (PDOException $e) {
-                error_log('Update physical room status error: ' . $e->getMessage());
-                set_flash('error', 'Failed to update room status.');
-            }
+        if ($targetRoomId > 0) {
+            $res = update_room_operational_status($pdo, $targetRoomId, $newStatus, (int)$currentAdmin['admin_id']);
+            set_flash($res['success'] ? 'success' : 'error', $res['success'] ? 'Room status updated to ' . ucfirst($newStatus) . '.' : ($res['error'] ?? 'Failed to update room status.'));
         }
         header('Location: rooms.php?action=manage_rooms&id=' . $targetTypeId);
         exit;

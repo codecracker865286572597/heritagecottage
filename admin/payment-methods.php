@@ -113,7 +113,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $stmt->execute([
                     ':name'         => $name,
                     ':type'         => $type,
-                    ':acc_name'     => $accName = $accountName,
+                    ':acc_name'     => $accountName,
                     ':acc_num'      => $accountNum,
                     ':instructions' => $instructions,
                     ':order'        => $order,
@@ -150,15 +150,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     // ------------------------------------------
-    // ACTION: DELETE PAYMENT METHOD
+    // ACTION: DELETE PAYMENT METHOD (WITH SAFELOCK)
     // ------------------------------------------
     elseif ($postAction === 'delete_method') {
         $targetId = (int)($_POST['payment_method_id'] ?? 0);
         if ($targetId > 0) {
             try {
-                $stmt = $pdo->prepare('DELETE FROM payment_methods WHERE payment_method_id = :id');
-                $stmt->execute([':id' => $targetId]);
-                set_flash('success', 'Payment method deleted successfully.');
+                // Safeguard: Check if any recorded payments reference this method
+                $chk = $pdo->prepare('SELECT COUNT(*) FROM payments WHERE payment_method_id = :id');
+                $chk->execute([':id' => $targetId]);
+                $linkedCount = (int)$chk->fetchColumn();
+
+                if ($linkedCount > 0) {
+                    set_flash('error', 'Cannot delete this payment method because ' . $linkedCount . ' payment record(s) are linked to it. Please deactivate it instead.');
+                } else {
+                    $stmt = $pdo->prepare('DELETE FROM payment_methods WHERE payment_method_id = :id');
+                    $stmt->execute([':id' => $targetId]);
+                    set_flash('success', 'Payment method deleted successfully.');
+                }
             } catch (PDOException $e) {
                 set_flash('error', 'Cannot delete payment method.');
             }
@@ -234,7 +243,7 @@ if ($action === 'new' || $action === 'edit'):
                         name="method_name" 
                         required 
                         value="<?= e($_POST['method_name'] ?? $editMethod['method_name']) ?>" 
-                        placeholder="e.g. M-Pesa (Lipa na M-Pesa), CRDB Bank Transfer, Pay Cash at Hotel"
+                        placeholder="e.g. Lipa na M-Pesa (Till), CRDB Bank Transfer, Pay Cash at Hotel"
                         style="width: 100%; padding: 11px 14px; border: 1.5px solid rgba(0,0,0,0.12); border-radius: 8px; font-family: inherit; font-size: 0.95rem;"
                     >
                 </div>
@@ -244,7 +253,7 @@ if ($action === 'new' || $action === 'edit'):
                     <select name="method_type" style="width: 100%; padding: 11px 14px; border: 1.5px solid rgba(0,0,0,0.12); border-radius: 8px; font-family: inherit; font-size: 0.95rem;">
                         <option value="mobile_money" <?= ($editMethod['method_type'] === 'mobile_money') ? 'selected' : '' ?>>Mobile Money (M-Pesa/Tigo)</option>
                         <option value="bank_transfer" <?= ($editMethod['method_type'] === 'bank_transfer') ? 'selected' : '' ?>>Bank Transfer</option>
-                        <option value="cash" <?= ($editMethod['method_type'] === 'cash') ? 'selected' : '' ?>>Cash / On-Site</option>
+                        <option value="cash" <?= ($editMethod['method_type'] === 'cash') ? 'selected' : '' ?>>Cash / Front Desk</option>
                     </select>
                 </div>
             </div>
@@ -281,6 +290,7 @@ if ($action === 'new' || $action === 'edit'):
                     placeholder="e.g. Dial *150*00#, select Lipa na M-Pesa, enter Till 5544332, enter stay amount, use your Booking Reference as account name."
                     style="width: 100%; padding: 11px 14px; border: 1.5px solid rgba(0,0,0,0.12); border-radius: 8px; font-family: inherit; font-size: 0.95rem; line-height: 1.5;"
                 ><?= e($_POST['instructions'] ?? $editMethod['instructions']) ?></textarea>
+                <small style="color: var(--muted); font-size: 0.8rem;">These instructions are shown to guests upon completing their online booking.</small>
             </div>
 
             <div style="display: flex; gap: 20px; align-items: center; margin-bottom: 28px;">
@@ -320,7 +330,15 @@ if ($action === 'new' || $action === 'edit'):
 // DEFAULT VIEW: LIST ALL PAYMENT METHODS
 // ------------------------------------------
 else:
-    $stmt = $pdo->query('SELECT * FROM payment_methods ORDER BY display_order ASC, created_at DESC');
+    $stmt = $pdo->query('
+        SELECT 
+            pm.*,
+            COUNT(p.payment_id) as linked_payments_count
+        FROM payment_methods pm
+        LEFT JOIN payments p ON p.payment_method_id = pm.payment_method_id
+        GROUP BY pm.payment_method_id
+        ORDER BY pm.display_order ASC, pm.created_at DESC
+    ');
     $methods = $stmt->fetchAll();
 ?>
 
@@ -354,6 +372,7 @@ else:
                             <th style="padding: 12px 14px;">Type</th>
                             <th style="padding: 12px 14px;">Account / Number</th>
                             <th style="padding: 12px 14px;">Instructions</th>
+                            <th style="padding: 12px 14px;">Usage</th>
                             <th style="padding: 12px 14px;">Status</th>
                             <th style="padding: 12px 14px; text-align: right;">Action</th>
                         </tr>
@@ -363,6 +382,9 @@ else:
                             <tr style="border-bottom: 1px solid var(--admin-border); vertical-align: middle;">
                                 <td style="padding: 14px; font-weight: 600; color: var(--text);">
                                     <?= e($m['method_name']) ?>
+                                    <div style="font-size: 0.75rem; color: var(--muted); font-weight: normal;">
+                                        Order: <?= (int)$m['display_order'] ?>
+                                    </div>
                                 </td>
 
                                 <td style="padding: 14px;">
@@ -382,8 +404,12 @@ else:
                                     <?php endif; ?>
                                 </td>
 
-                                <td style="padding: 14px; max-width: 300px; color: var(--muted); font-size: 0.85rem;">
+                                <td style="padding: 14px; max-width: 280px; color: var(--muted); font-size: 0.85rem; line-height: 1.4;">
                                     <?= !empty($m['instructions']) ? e($m['instructions']) : '—' ?>
+                                </td>
+
+                                <td style="padding: 14px; font-size: 0.85rem; color: var(--muted);">
+                                    <?= (int)$m['linked_payments_count'] ?> payment(s)
                                 </td>
 
                                 <td style="padding: 14px;">
@@ -402,14 +428,21 @@ else:
                                     </form>
                                 </td>
 
-                                <td style="padding: 14px; text-align: right;">
+                                <td style="padding: 14px; text-align: right; white-space: nowrap;">
                                     <a href="payment-methods.php?action=edit&id=<?= (int)$m['payment_method_id'] ?>" class="btn-secondary btn-sm">Edit</a>
-                                    <form action="payment-methods.php" method="POST" onsubmit="return confirm('Delete this payment method?');" style="display: inline;">
-                                        <?= csrf_field() ?>
-                                        <input type="hidden" name="action" value="delete_method">
-                                        <input type="hidden" name="payment_method_id" value="<?= (int)$m['payment_method_id'] ?>">
-                                        <button type="submit" class="btn-secondary btn-sm btn-danger">Delete</button>
-                                    </form>
+                                    
+                                    <?php if ((int)$m['linked_payments_count'] === 0): ?>
+                                        <form action="payment-methods.php" method="POST" onsubmit="return confirm('Delete this payment method?');" style="display: inline;">
+                                            <?= csrf_field() ?>
+                                            <input type="hidden" name="action" value="delete_method">
+                                            <input type="hidden" name="payment_method_id" value="<?= (int)$m['payment_method_id'] ?>">
+                                            <button type="submit" class="btn-secondary btn-sm btn-danger">Delete</button>
+                                        </form>
+                                    <?php else: ?>
+                                        <span title="Method has linked payments; cannot be deleted." style="display: inline-block;">
+                                            <button type="button" class="btn-secondary btn-sm" disabled style="opacity: 0.5; cursor: not-allowed;">Delete</button>
+                                        </span>
+                                    <?php endif; ?>
                                 </td>
                             </tr>
                         <?php endforeach; ?>

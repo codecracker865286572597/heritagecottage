@@ -64,7 +64,7 @@ function get_room_availability(PDO $pdo, int $roomTypeId, string $checkIn, strin
               SELECT br.room_id
               FROM booking_rooms br
               JOIN bookings b ON b.booking_id = br.booking_id
-              WHERE b.booking_status IN ("pending", "confirmed")
+              WHERE b.booking_status IN ("pending", "confirmed", "checked_in")
                 AND b.check_in < :check_out
                 AND b.check_out > :check_in
           )
@@ -155,7 +155,7 @@ function create_guest_reservation(PDO $pdo, array $bookingData): array {
                   SELECT br.room_id
                   FROM booking_rooms br
                   JOIN bookings b ON b.booking_id = br.booking_id
-                  WHERE b.booking_status IN ("pending", "confirmed")
+                  WHERE b.booking_status IN ("pending", "confirmed", "checked_in")
                     AND b.check_in < :check_out
                     AND b.check_out > :check_in
               )

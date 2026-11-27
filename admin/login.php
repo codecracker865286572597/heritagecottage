@@ -44,7 +44,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 // Prevent user enumeration by giving identical generic message for wrong user or wrong password
                 if ($admin && password_verify($passwordInput, $admin['password_hash'])) {
                     if ((int)$admin['is_active'] !== 1) {
-                        $errorMessage = 'This account is deactivated. Please contact hotel management.';
+                        $errorMessage = 'Your account is pending approval or deactivated. Please ask an administrator to activate it in Staff Management.';
                     } else {
                         // Successful login
                         admin_login($admin);
@@ -243,6 +243,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         </form>
 
         <div class="login-footer">
+            <div style="margin-bottom: 10px;">
+                New staff member? <a href="register.php" style="font-weight: 600;">Request a Staff Account &rarr;</a>
+            </div>
             <a href="../index.html">&larr; Return to Heritage Cottage Website</a>
         </div>
     </div>

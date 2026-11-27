@@ -12,6 +12,18 @@ require_admin_login();
 
 $currentAdmin = get_current_admin();
 $currentPage = basename($_SERVER['PHP_SELF']);
+
+// Check for payments awaiting verification & pending staff sign-ups for navigation badges
+$navPendingPaymentsCount = 0;
+$navPendingStaffCount = 0;
+try {
+    $navPendingPaymentsCount = (int)$pdo->query('SELECT COUNT(*) FROM payments WHERE payment_status = "pending"')->fetchColumn();
+    if (($currentAdmin['role'] ?? '') === 'admin') {
+        $navPendingStaffCount = (int)$pdo->query('SELECT COUNT(*) FROM admin_users WHERE is_active = 0')->fetchColumn();
+    }
+} catch (Exception $e) {
+    // Graceful fallback if table not yet initialized
+}
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -286,22 +298,88 @@ $currentPage = basename($_SERVER['PHP_SELF']);
             color: #854D0E;
         }
 
+        .admin-two-col {
+            display: grid;
+            grid-template-columns: 1.35fr 1fr;
+            gap: 24px;
+            align-items: start;
+        }
+
+        .detail-two-col {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 16px;
+        }
+
+        .mobile-menu-toggle {
+            display: none;
+            background: rgba(255, 255, 255, 0.14);
+            color: #FFFFFF;
+            border: 1px solid rgba(255, 255, 255, 0.25);
+            border-radius: 6px;
+            padding: 6px 12px;
+            font-size: 0.88rem;
+            font-weight: 600;
+            cursor: pointer;
+        }
+
         /* Responsive */
-        @media (max-width: 900px) {
+        @media (max-width: 960px) {
+            .admin-two-col {
+                grid-template-columns: 1fr;
+            }
             .admin-nav-inner {
-                flex-direction: column;
-                gap: 12px;
-                align-items: flex-start;
+                flex-wrap: wrap;
+                gap: 10px;
+                padding: 12px 16px;
+            }
+            .mobile-menu-toggle {
+                display: inline-flex;
+                align-items: center;
+                gap: 6px;
             }
             .admin-links {
-                flex-wrap: wrap;
+                display: none;
+                flex-direction: column;
+                align-items: stretch;
                 width: 100%;
+                gap: 4px;
+                padding-top: 8px;
+                border-top: 1px solid rgba(255, 255, 255, 0.12);
+            }
+            .admin-links.is-open {
+                display: flex;
+            }
+            .admin-links a {
+                display: block;
+                padding: 9px 12px;
             }
             .admin-user-menu {
                 width: 100%;
                 justify-content: space-between;
                 border-top: 1px solid rgba(255,255,255,0.1);
                 padding-top: 10px;
+            }
+        }
+
+        @media (max-width: 640px) {
+            .admin-container {
+                margin: 16px auto;
+                padding: 0 12px;
+            }
+            .card {
+                padding: 16px;
+                margin-bottom: 16px;
+            }
+            .card-header {
+                flex-direction: column;
+                align-items: flex-start;
+                gap: 10px;
+                padding-bottom: 12px;
+                margin-bottom: 14px;
+            }
+            .detail-two-col {
+                grid-template-columns: 1fr;
             }
         }
     </style>
@@ -315,13 +393,25 @@ $currentPage = basename($_SERVER['PHP_SELF']);
                 <span class="badge">Portal</span>
             </a>
 
-            <ul class="admin-links">
+            <button type="button" class="mobile-menu-toggle" onclick="document.getElementById('adminNavLinks').classList.toggle('is-open')">
+                &#9776; Menu
+            </button>
+
+            <ul class="admin-links" id="adminNavLinks">
                 <li><a href="dashboard.php" class="<?= $currentPage === 'dashboard.php' ? 'active' : '' ?>">Dashboard</a></li>
+                <li><a href="operations.php" class="<?= $currentPage === 'operations.php' ? 'active' : '' ?>">Operations</a></li>
                 <li><a href="rooms.php" class="<?= in_array($currentPage, ['rooms.php', 'room-photos.php']) ? 'active' : '' ?>">Rooms</a></li>
                 <li><a href="bookings.php" class="<?= in_array($currentPage, ['bookings.php', 'booking-details.php']) ? 'active' : '' ?>">Bookings</a></li>
+                <li><a href="guests.php" class="<?= $currentPage === 'guests.php' ? 'active' : '' ?>">Guests</a></li>
+                <li><a href="payments.php" class="<?= $currentPage === 'payments.php' ? 'active' : '' ?>">Payments<?= $navPendingPaymentsCount > 0 ? ' <span style="background:#D97706; color:#FFF; font-size:0.72rem; padding:1px 6px; border-radius:10px; font-weight:700;">' . $navPendingPaymentsCount . '</span>' : '' ?></a></li>
+                <?php if (in_array($currentAdmin['role'] ?? '', ['admin', 'manager'], true)): ?>
+                    <li><a href="reports.php" class="<?= $currentPage === 'reports.php' ? 'active' : '' ?>">Reports</a></li>
+                <?php endif; ?>
+                <?php if (($currentAdmin['role'] ?? '') === 'admin'): ?>
+                    <li><a href="staff.php" class="<?= $currentPage === 'staff.php' ? 'active' : '' ?>">Staff<?= $navPendingStaffCount > 0 ? ' <span style="background:#D97706; color:#FFF; font-size:0.72rem; padding:1px 6px; border-radius:10px; font-weight:700;">' . $navPendingStaffCount . '</span>' : '' ?></a></li>
+                <?php endif; ?>
                 <li><a href="payment-methods.php" class="<?= $currentPage === 'payment-methods.php' ? 'active' : '' ?>">Payment Settings</a></li>
-                <li><a href="../rooms.php" target="_blank" rel="noopener">Preview Website &nearr;</a></li>
-            </ul>
+                <li><a href="../rooms.php" target="_blank" rel="noopener">Preview Website &nearr;</a></li>            </ul>
 
             <div class="admin-user-menu">
                 <div class="admin-user-info">
