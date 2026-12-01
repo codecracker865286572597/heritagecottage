@@ -14,7 +14,7 @@ require_once __DIR__ . '/../includes/notification_functions.php';
 require_once __DIR__ . '/../includes/operations_functions.php';
 
 // Strictly enforce administrative session
-require_admin_login();
+require_admin_login(['admin', 'manager', 'receptionist']);
 
 $bookingId = (int)($_GET['id'] ?? 0);
 if ($bookingId <= 0) {

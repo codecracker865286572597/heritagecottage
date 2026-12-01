@@ -442,7 +442,7 @@ require_once __DIR__ . '/includes/header.php';
                         </div>
                     </label>
 
-                    <button type="submit" class="btn-submit-booking">
+                    <button type="submit" class="btn-submit-booking" data-loading-text="Confirming Reservation...">
                         Confirm Reservation &rarr;
                     </button>
                 </form>

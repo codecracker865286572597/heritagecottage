@@ -395,3 +395,163 @@ function get_payment_kpis(PDO $pdo): array {
         ];
     }
 }
+
+    /**
+     * Process a refund for a verified payment.
+     * Creates a separate refund record linked to the original payment via FK.
+     * The original payment record is preserved (not modified).
+     * Refund status starts as 'recorded' - external confirmation is separate.
+     * 
+     * @param PDO   $pdo
+     * @param int   $paymentId      Original verified payment ID
+     * @param float $amount         Refund amount (must be > 0)
+     * @param string $reason        Mandatory refund reason
+     * @param int   $adminId        Admin processing the refund
+     * @param string|null $externalReference External refund reference (e.g. bank refund ID)
+     * @return array [success => bool, refund_id => int|null, error => string|null]
+     */
+    function refund_payment(PDO $pdo, int $paymentId, float $amount, string $reason, int $adminId, ?string $externalReference = null): array
+    {
+        $reason = trim($reason);
+
+        if ($paymentId <= 0) {
+            return ['success' => false, 'refund_id' => null, 'error' => 'Invalid payment ID.'];
+        }
+
+        if ($amount <= 0) {
+            return ['success' => false, 'refund_id' => null, 'error' => 'Refund amount must be greater than zero.'];
+        }
+
+        if ($reason === '') {
+            return ['success' => false, 'refund_id' => null, 'error' => 'A refund reason is required.'];
+        }
+
+        if ($adminId <= 0) {
+            return ['success' => false, 'refund_id' => null, 'error' => 'Invalid administrator ID.'];
+        }
+
+        try {
+            $pdo->beginTransaction();
+
+            // Lock the original payment row for concurrency protection.
+            // FOR UPDATE serializes concurrent refund attempts on the same payment.
+            $lockStmt = $pdo->prepare('
+                SELECT payment_id, booking_id, amount, payment_status
+                FROM payments 
+                WHERE payment_id = :pid 
+                FOR UPDATE
+            ');
+            $lockStmt->execute([':pid' => $paymentId]);
+            $payment = $lockStmt->fetch();
+
+            if (!$payment) {
+                $pdo->rollBack();
+                return ['success' => false, 'refund_id' => null, 'error' => 'Payment record not found.'];
+            }
+
+            // Only verified payments can be refunded
+            if ($payment['payment_status'] !== 'verified') {
+                $pdo->rollBack();
+                return ['success' => false, 'refund_id' => null, 'error' => 'Only verified payments can be refunded.'];
+            }
+
+            // Calculate total refunded so far for this payment
+            $refundedStmt = $pdo->prepare('
+                SELECT COALESCE(SUM(refund_amount), 0) AS total_refunded
+                FROM refunds 
+                WHERE original_payment_id = :pid 
+                  AND status = \'recorded\'
+            ');
+            $refundedStmt->execute([':pid' => $paymentId]);
+            $totalRefunded = (float)$refundedStmt->fetchColumn();
+
+            $refundableAmount = (float)$payment['amount'] - $totalRefunded;
+
+            if ($amount > $refundableAmount) {
+                $pdo->rollBack();
+                return ['success' => false, 'refund_id' => null, 'error' => 'Refund amount exceeds remaining refundable balance of ' . format_price($refundableAmount) . '.'];
+            }
+
+            // Prevent duplicate: check for existing refund with same amount and reason
+            $dupStmt = $pdo->prepare('
+                SELECT COUNT(*) FROM refunds 
+                WHERE original_payment_id = :pid 
+                  AND refund_amount = :amt 
+                  AND reason = :reason
+                  AND status = \'recorded\'
+            ');
+            $dupStmt->execute([
+                ':pid' => $paymentId,
+                ':amt' => $amount,
+                ':reason' => $reason
+            ]);
+            if ((int)$dupStmt->fetchColumn() > 0) {
+                $pdo->rollBack();
+                return ['success' => false, 'refund_id' => null, 'error' => 'A duplicate refund with the same amount and reason already exists.'];
+            }
+
+            $bookingId = (int)$payment['booking_id'];
+
+            // Insert the refund record (preserves original payment untouched)
+            $insStmt = $pdo->prepare('
+                INSERT INTO refunds (
+                    original_payment_id, booking_id, refund_amount, reason, 
+                    refunded_by, status, external_reference, notes
+                ) VALUES (
+                    :orig_pid, :bid, :amt, :reason, 
+                    :admin_id, \'recorded\', :ext_ref, :notes
+                )
+            ');
+            $notes = 'Refund of payment #' . $paymentId . ' (' . format_price((float)$payment['amount']) . ')' . ($externalReference !== null ? ' | External ref: ' . $externalReference : '');
+            $insStmt->execute([
+                ':orig_pid' => $paymentId,
+                ':bid' => $bookingId,
+                ':amt' => $amount,
+                ':reason' => $reason,
+                ':admin_id' => $adminId,
+                ':ext_ref' => $externalReference,
+                ':notes' => $notes
+            ]);
+
+            $refundId = (int)$pdo->lastInsertId();
+
+            $pdo->commit();
+
+            return [
+                'success' => true,
+                'refund_id' => $refundId,
+                'error' => null
+            ];
+        } catch (Exception $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            error_log('refund_payment error: ' . $e->getMessage());
+            return ['success' => false, 'refund_id' => null, 'error' => 'Database error while processing refund.'];
+        }
+    }
+
+    /**
+     * Retrieve all refund records for a given payment, newest first.
+     * 
+     * @param PDO $pdo
+     * @param int $paymentId
+     * @return array List of refund records
+     */
+    function get_refunds_for_payment(PDO $pdo, int $paymentId): array
+    {
+        try {
+            $stmt = $pdo->prepare('
+                SELECT r.*, au.full_name AS refunded_by_name
+                FROM refunds r
+                LEFT JOIN admin_users au ON au.admin_id = r.refunded_by
+                WHERE r.original_payment_id = :pid
+                ORDER BY r.refunded_at DESC, r.refund_id DESC
+            ');
+            $stmt->execute([':pid' => $paymentId]);
+            return $stmt->fetchAll();
+        } catch (Exception $e) {
+            error_log('get_refunds_for_payment error: ' . $e->getMessage());
+            return [];
+        }
+    }

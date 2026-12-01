@@ -1,6 +1,6 @@
 <?php
 /**
- * Shared Administrator Header
+ * Shared Administrator Header (Sidebar Layout)
  * Heritage Cottage Hotel Management System
  */
 
@@ -11,14 +11,15 @@ require_once __DIR__ . '/../includes/auth.php';
 require_admin_login();
 
 $currentAdmin = get_current_admin();
-$currentPage = basename($_SERVER['PHP_SELF']);
+$currentPage  = basename($_SERVER['PHP_SELF']);
+$adminRole    = $currentAdmin['role'] ?? 'receptionist';
 
 // Check for payments awaiting verification & pending staff sign-ups for navigation badges
 $navPendingPaymentsCount = 0;
-$navPendingStaffCount = 0;
+$navPendingStaffCount    = 0;
 try {
     $navPendingPaymentsCount = (int)$pdo->query('SELECT COUNT(*) FROM payments WHERE payment_status = "pending"')->fetchColumn();
-    if (($currentAdmin['role'] ?? '') === 'admin') {
+    if ($adminRole === 'admin') {
         $navPendingStaffCount = (int)$pdo->query('SELECT COUNT(*) FROM admin_users WHERE is_active = 0')->fetchColumn();
     }
 } catch (Exception $e) {
@@ -34,147 +35,317 @@ try {
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Playfair+Display:wght@500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="../styles.css">
+    <link rel="stylesheet" href="../styles.css?v=2">
     <style>
         :root {
-            --admin-bg: #F4F1E8;
-            --admin-card: #FFFFFF;
-            --admin-border: rgba(0, 0, 0, 0.08);
+            --admin-bg: #F5F2EA;
+            --admin-card: #FFFEFA;
+            --admin-border: rgba(41, 43, 37, 0.09);
             --admin-primary: #294A36;
+            --admin-primary-dark: #1F392A;
             --admin-accent: #B58A43;
+            --admin-text: #292B25;
             --admin-danger: #B42318;
             --admin-success: #027A48;
+            --sidebar-width: 256px;
+            --sidebar-tablet-width: 76px;
         }
 
-        body {
+        *, *::before, *::after {
+            box-sizing: border-box;
+        }
+
+        html, body {
+            margin: 0;
+            padding: 0;
             background-color: var(--admin-bg);
-            color: var(--text);
+            color: var(--admin-text);
+            font-family: 'Inter', sans-serif;
             min-height: 100vh;
-            display: flex;
-            flex-direction: column;
+            overflow-x: hidden;
         }
 
-        .admin-nav {
+        /* ==========================================
+           LEFT SIDEBAR NAVIGATION
+           ========================================== */
+        .admin-sidebar {
+            position: fixed;
+            top: 0;
+            left: 0;
+            bottom: 0;
+            width: var(--sidebar-width);
             background-color: var(--admin-primary);
             color: #FFFFFF;
-            position: sticky;
-            top: 0;
-            z-index: 100;
-            box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1);
+            z-index: 120;
+            display: flex;
+            flex-direction: column;
+            box-shadow: 4px 0 20px rgba(0, 0, 0, 0.08);
+            transition: transform 0.25s ease, width 0.2s ease;
         }
 
-        .admin-nav-inner {
+        .admin-sidebar-brand {
             display: flex;
             align-items: center;
             justify-content: space-between;
-            padding: 12px 24px;
-            max-width: 1300px;
-            margin: 0 auto;
-        }
-
-        .admin-brand {
-            font-family: 'Playfair Display', serif;
-            font-size: 1.3rem;
-            font-weight: 700;
-            color: #FFFFFF;
-            text-decoration: none;
-            display: flex;
-            align-items: center;
             gap: 10px;
+            padding: 20px 20px 18px;
+            text-decoration: none;
+            color: #FFFFFF;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+            flex-shrink: 0;
         }
 
-        .admin-brand span.badge {
+        .admin-brand-title {
+            font-family: 'Playfair Display', serif;
+            font-size: 1.25rem;
+            font-weight: 700;
+            line-height: 1.15;
+            color: #FFFFFF;
+            white-space: nowrap;
+        }
+
+        .admin-brand-badge {
             background: var(--admin-accent);
+            color: #FFFFFF;
             font-family: 'Inter', sans-serif;
-            font-size: 0.72rem;
-            font-weight: 600;
-            padding: 3px 8px;
+            font-size: 0.68rem;
+            font-weight: 700;
+            padding: 3px 7px;
             border-radius: 4px;
             text-transform: uppercase;
-            letter-spacing: 0.5px;
+            letter-spacing: 0.6px;
+            flex-shrink: 0;
         }
 
-        .admin-links {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            list-style: none;
+        .admin-sidebar-nav {
+            flex: 1;
+            overflow-y: auto;
+            padding: 14px 12px;
             margin: 0;
-            padding: 0;
+            list-style: none;
         }
 
-        .admin-links a {
-            color: rgba(255, 255, 255, 0.85);
-            text-decoration: none;
-            font-size: 0.92rem;
-            font-weight: 500;
-            padding: 7px 14px;
-            border-radius: 6px;
-            transition: all 0.2s ease;
+        .admin-sidebar-nav li {
+            margin-bottom: 4px;
         }
 
-        .admin-links a:hover,
-        .admin-links a.active {
-            color: #FFFFFF;
-            background: rgba(255, 255, 255, 0.15);
-        }
-
-        .admin-user-menu {
+        .admin-sidebar-nav a.nav-link {
             display: flex;
             align-items: center;
-            gap: 16px;
+            gap: 12px;
+            padding: 10px 14px;
+            border-radius: 8px;
+            color: rgba(255, 255, 255, 0.82);
+            text-decoration: none;
+            font-size: 0.9rem;
+            font-weight: 500;
+            line-height: 1.2;
+            white-space: nowrap;
+            transition: background-color 0.18s ease, color 0.18s ease;
         }
 
-        .admin-user-info {
-            text-align: right;
-            font-size: 0.85rem;
-            line-height: 1.25;
+        .admin-sidebar-nav a.nav-link:hover {
+            background-color: rgba(255, 255, 255, 0.1);
+            color: #FFFFFF;
         }
 
-        .admin-user-name {
+        .admin-sidebar-nav a.nav-link.active {
+            background-color: rgba(255, 255, 255, 0.16);
+            color: #FFFFFF;
+            font-weight: 600;
+            box-shadow: inset 3px 0 0 var(--admin-accent);
+        }
+
+        .admin-sidebar-nav a.nav-link .nav-icon {
+            width: 18px;
+            height: 18px;
+            flex-shrink: 0;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            opacity: 0.9;
+        }
+
+        .admin-sidebar-nav a.nav-link.active .nav-icon {
+            color: #F3D08A;
+            opacity: 1;
+        }
+
+        .nav-badge {
+            margin-left: auto;
+            background: var(--admin-accent);
+            color: #FFFFFF;
+            font-size: 0.7rem;
+            font-weight: 700;
+            padding: 2px 7px;
+            border-radius: 999px;
+            line-height: 1.2;
+        }
+
+        .admin-sidebar-divider {
+            height: 1px;
+            background: rgba(255, 255, 255, 0.14);
+            margin: 10px 14px;
+            border: none;
+        }
+
+        .admin-sidebar-footer {
+            padding: 14px 16px 18px;
+            border-top: 1px solid rgba(255, 255, 255, 0.14);
+            flex-shrink: 0;
+        }
+
+        .admin-sidebar-user {
+            margin-bottom: 10px;
+        }
+
+        .admin-sidebar-user-name {
             font-weight: 600;
             color: #FFFFFF;
+            font-size: 0.86rem;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
         }
 
-        .admin-user-role {
+        .admin-sidebar-user-role {
             color: rgba(255, 255, 255, 0.7);
-            font-size: 0.75rem;
+            font-size: 0.74rem;
             text-transform: capitalize;
         }
 
-        .btn-logout {
-            background: rgba(255, 255, 255, 0.12);
+        .admin-sidebar-logout {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            width: 100%;
+            background: rgba(255, 255, 255, 0.1);
             color: #FFFFFF;
-            font-size: 0.82rem;
-            padding: 6px 12px;
-            border-radius: 6px;
+            border: 1px solid rgba(255, 255, 255, 0.18);
+            padding: 8px 12px;
+            border-radius: 7px;
+            font-size: 0.84rem;
+            font-weight: 500;
             text-decoration: none;
-            border: 1px solid rgba(255, 255, 255, 0.2);
-            transition: all 0.2s;
+            transition: background-color 0.18s ease, border-color 0.18s ease;
         }
 
-        .btn-logout:hover {
-            background: rgba(217, 45, 32, 0.9);
-            border-color: rgba(217, 45, 32, 0.9);
+        .admin-sidebar-logout:hover {
+            background: rgba(180, 35, 24, 0.88);
+            border-color: rgba(180, 35, 24, 0.88);
+        }
+
+        /* ==========================================
+           RIGHT SHELL (TOPBAR + MAIN + FOOTER)
+           ========================================== */
+        .admin-shell {
+            margin-left: var(--sidebar-width);
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            min-width: 0;
+            transition: margin-left 0.2s ease;
+        }
+
+        .admin-topbar {
+            background: var(--admin-card);
+            border-bottom: 1px solid var(--admin-border);
+            padding: 12px 28px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            position: sticky;
+            top: 0;
+            z-index: 90;
+        }
+
+        .admin-topbar-left {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            min-width: 0;
+        }
+
+        .mobile-sidebar-toggle {
+            display: none;
+            position: relative;
+            z-index: 105;
+            align-items: center;
+            gap: 6px;
+            background: var(--admin-primary);
+            color: #FFFFFF;
+            border: none;
+            border-radius: 7px;
+            padding: 7px 12px;
+            font-size: 0.86rem;
+            font-weight: 600;
+            cursor: pointer;
+            flex-shrink: 0;
+            pointer-events: auto;
+            touch-action: manipulation;
+        }
+
+        .admin-topbar-context {
+            font-size: 0.86rem;
+            color: var(--muted);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .admin-topbar-context strong {
+            color: var(--admin-primary);
+        }
+
+        .admin-topbar-right {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            flex-shrink: 0;
+        }
+
+        .admin-role-pill {
+            background: #EFECE6;
+            color: var(--admin-primary);
+            font-size: 0.74rem;
+            font-weight: 600;
+            padding: 4px 10px;
+            border-radius: 999px;
+            text-transform: capitalize;
         }
 
         .admin-container {
-            max-width: 1300px;
-            margin: 28px auto;
-            padding: 0 24px;
-            flex: 1;
             width: 100%;
+            max-width: 1440px;
+            margin: 0 auto;
+            padding: 24px 28px;
+            flex: 1;
+            min-width: 0;
         }
 
-        /* Flash message alerts */
+        .admin-footer {
+            margin-top: auto;
+            background: var(--admin-card);
+            border-top: 1px solid var(--admin-border);
+            padding: 16px 28px;
+            text-align: center;
+            font-size: 0.84rem;
+            color: var(--muted);
+        }
+
+        /* ==========================================
+           SHARED CARDS, BUTTONS, BADGES & ALERTS
+           ========================================== */
         .flash-alert {
             padding: 14px 18px;
             border-radius: 8px;
             font-size: 0.92rem;
-            margin-bottom: 24px;
+            margin-bottom: 22px;
             display: flex;
             align-items: center;
-            justify-content: space-between;
+            gap: 10px;
         }
 
         .flash-alert.success {
@@ -189,7 +360,6 @@ try {
             border: 1px solid #F5C2C2;
         }
 
-        /* Common Admin Card UI */
         .card {
             background: var(--admin-card);
             border: 1px solid var(--admin-border);
@@ -210,12 +380,11 @@ try {
 
         .card-header h2 {
             font-family: 'Playfair Display', serif;
-            font-size: 1.4rem;
+            font-size: 1.38rem;
             color: var(--admin-primary);
             margin: 0;
         }
 
-        /* Buttons */
         .btn-primary {
             background: var(--admin-primary);
             color: #FFFFFF;
@@ -239,10 +408,10 @@ try {
 
         .btn-secondary {
             background: #EFECE6;
-            color: var(--text);
+            color: var(--admin-text);
             padding: 9px 16px;
             border-radius: 7px;
-            border: 1px solid rgba(0,0,0,0.1);
+            border: 1px solid rgba(0, 0, 0, 0.1);
             font-size: 0.9rem;
             font-weight: 500;
             cursor: pointer;
@@ -272,7 +441,6 @@ try {
             background: #912018;
         }
 
-        /* Status Pills */
         .badge-status {
             display: inline-block;
             padding: 3px 9px;
@@ -283,20 +451,9 @@ try {
             letter-spacing: 0.5px;
         }
 
-        .badge-active {
-            background: #DEF7EC;
-            color: #03543F;
-        }
-
-        .badge-inactive {
-            background: #FDE8E8;
-            color: #9B1C1C;
-        }
-
-        .badge-maintenance {
-            background: #FEF08A;
-            color: #854D0E;
-        }
+        .badge-active { background: #DEF7EC; color: #03543F; }
+        .badge-inactive { background: #FDE8E8; color: #9B1C1C; }
+        .badge-maintenance { background: #FEF08A; color: #854D0E; }
 
         .admin-two-col {
             display: grid;
@@ -311,61 +468,97 @@ try {
             gap: 16px;
         }
 
-        .mobile-menu-toggle {
+        .admin-sidebar-overlay {
             display: none;
-            background: rgba(255, 255, 255, 0.14);
-            color: #FFFFFF;
-            border: 1px solid rgba(255, 255, 255, 0.25);
-            border-radius: 6px;
-            padding: 6px 12px;
-            font-size: 0.88rem;
-            font-weight: 600;
-            cursor: pointer;
+            position: fixed;
+            inset: 0;
+            background: rgba(0, 0, 0, 0.45);
+            z-index: 115;
+            backdrop-filter: blur(2px);
         }
 
-        /* Responsive */
+        .admin-sidebar-overlay.is-open {
+            display: block;
+        }
+
+        /* ==========================================
+           TABLET COMPACT ICON RAIL (769px - 1024px)
+           ========================================== */
+        @media (max-width: 1024px) and (min-width: 769px) {
+            .admin-sidebar {
+                width: var(--sidebar-tablet-width);
+            }
+            .admin-sidebar-brand {
+                justify-content: center;
+                padding: 18px 8px;
+            }
+            .admin-brand-title,
+            .admin-brand-badge,
+            .admin-sidebar-nav .nav-label,
+            .admin-sidebar-nav .nav-badge,
+            .admin-sidebar-user,
+            .admin-sidebar-logout .logout-label {
+                display: none;
+            }
+            .admin-sidebar-brand::before {
+                content: "HC";
+                font-family: 'Playfair Display', serif;
+                font-size: 1.15rem;
+                font-weight: 700;
+                color: #F3D08A;
+            }
+            .admin-sidebar-nav {
+                padding: 12px 8px;
+            }
+            .admin-sidebar-nav a.nav-link {
+                justify-content: center;
+                padding: 11px 0;
+            }
+            .admin-sidebar-footer {
+                padding: 12px 10px;
+            }
+            .admin-shell {
+                margin-left: var(--sidebar-tablet-width);
+            }
+            .admin-container {
+                padding: 20px;
+            }
+        }
+
         @media (max-width: 960px) {
             .admin-two-col {
                 grid-template-columns: 1fr;
             }
-            .admin-nav-inner {
-                flex-wrap: wrap;
-                gap: 10px;
-                padding: 12px 16px;
+        }
+
+        /* ==========================================
+           MOBILE SLIDE-OUT DRAWER (<= 768px)
+           ========================================== */
+        @media (max-width: 768px) {
+            .admin-sidebar {
+                width: var(--sidebar-width);
+                transform: translateX(-100%);
             }
-            .mobile-menu-toggle {
-                display: inline-flex;
-                align-items: center;
-                gap: 6px;
+            .admin-sidebar.is-open {
+                transform: translateX(0);
             }
-            .admin-links {
-                display: none;
-                flex-direction: column;
-                align-items: stretch;
-                width: 100%;
-                gap: 4px;
-                padding-top: 8px;
-                border-top: 1px solid rgba(255, 255, 255, 0.12);
+            .admin-shell {
+                margin-left: 0;
             }
-            .admin-links.is-open {
-                display: flex;
+            .admin-topbar {
+                padding: 10px 16px;
             }
-            .admin-links a {
-                display: block;
-                padding: 9px 12px;
+            .mobile-sidebar-toggle {
+                display: inline-flex !important;
             }
-            .admin-user-menu {
-                width: 100%;
-                justify-content: space-between;
-                border-top: 1px solid rgba(255,255,255,0.1);
-                padding-top: 10px;
+            .admin-container {
+                padding: 16px;
             }
         }
 
         @media (max-width: 640px) {
             .admin-container {
-                margin: 16px auto;
-                padding: 0 12px;
+                padding: 14px 12px;
             }
             .card {
                 padding: 16px;
@@ -386,53 +579,155 @@ try {
 </head>
 <body>
 
-    <nav class="admin-nav">
-        <div class="admin-nav-inner">
-            <a href="dashboard.php" class="admin-brand">
-                Heritage Cottage
-                <span class="badge">Portal</span>
+    <!-- Left Sidebar Navigation -->
+    <aside class="admin-sidebar" id="adminSidebar" aria-label="Admin Navigation">
+        <a href="dashboard.php" class="admin-sidebar-brand" title="Heritage Cottage Portal">
+            <span class="admin-brand-title">Heritage Cottage</span>
+            <span class="admin-brand-badge">Portal</span>
+        </a>
+
+        <ul class="admin-sidebar-nav">
+            <li>
+                <a href="dashboard.php" title="Dashboard" class="nav-link <?= $currentPage === 'dashboard.php' ? 'active' : '' ?>">
+                    <span class="nav-icon" aria-hidden="true">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+                    </span>
+                    <span class="nav-label">Dashboard</span>
+                </a>
+            </li>
+            <li>
+                <a href="operations.php" title="Operations" class="nav-link <?= $currentPage === 'operations.php' ? 'active' : '' ?>">
+                    <span class="nav-icon" aria-hidden="true">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/><path d="m9 14 2 2 4-4"/></svg>
+                    </span>
+                    <span class="nav-label">Operations</span>
+                </a>
+            </li>
+            <li>
+                <a href="rooms.php" title="Rooms" class="nav-link <?= in_array($currentPage, ['rooms.php', 'room-photos.php'], true) ? 'active' : '' ?>">
+                    <span class="nav-icon" aria-hidden="true">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7v11"/><path d="M21 18v-5a2 2 0 0 0-2-2H3"/><path d="M3 18h18"/><path d="M7 11V9a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/></svg>
+                    </span>
+                    <span class="nav-label">Rooms</span>
+                </a>
+            </li>
+            <li>
+                <a href="bookings.php" title="Bookings" class="nav-link <?= in_array($currentPage, ['bookings.php', 'booking-details.php'], true) ? 'active' : '' ?>">
+                    <span class="nav-icon" aria-hidden="true">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+                    </span>
+                    <span class="nav-label">Bookings</span>
+                </a>
+            </li>
+            <li>
+                <a href="guests.php" title="Guests" class="nav-link <?= $currentPage === 'guests.php' ? 'active' : '' ?>">
+                    <span class="nav-icon" aria-hidden="true">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+                    </span>
+                    <span class="nav-label">Guests</span>
+                </a>
+            </li>
+            <li>
+                <a href="payments.php" title="Payments" class="nav-link <?= $currentPage === 'payments.php' ? 'active' : '' ?>">
+                    <span class="nav-icon" aria-hidden="true">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
+                    </span>
+                    <span class="nav-label">Payments</span>
+                    <?php if ($navPendingPaymentsCount > 0): ?>
+                        <span class="nav-badge"><?= $navPendingPaymentsCount ?></span>
+                    <?php endif; ?>
+                </a>
+            </li>
+            <?php if (in_array($adminRole, ['admin', 'manager'], true)): ?>
+                <li>
+                    <a href="reports.php" title="Reports" class="nav-link <?= $currentPage === 'reports.php' ? 'active' : '' ?>">
+                        <span class="nav-icon" aria-hidden="true">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+                        </span>
+                        <span class="nav-label">Reports</span>
+                    </a>
+                </li>
+            <?php endif; ?>
+            <?php if ($adminRole === 'admin'): ?>
+                <li>
+                    <a href="staff.php" title="Staff" class="nav-link <?= $currentPage === 'staff.php' ? 'active' : '' ?>">
+                        <span class="nav-icon" aria-hidden="true">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                        </span>
+                        <span class="nav-label">Staff</span>
+                        <?php if ($navPendingStaffCount > 0): ?>
+                            <span class="nav-badge"><?= $navPendingStaffCount ?></span>
+                        <?php endif; ?>
+                    </a>
+                </li>
+            <?php endif; ?>
+            <li>
+                <a href="payment-methods.php" title="Payment Settings" class="nav-link <?= $currentPage === 'payment-methods.php' ? 'active' : '' ?>">
+                    <span class="nav-icon" aria-hidden="true">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                    </span>
+                    <span class="nav-label">Payment Settings</span>
+                </a>
+            </li>
+
+            <li><hr class="admin-sidebar-divider"></li>
+
+            <li>
+                <a href="../rooms.php" target="_blank" rel="noopener" title="Preview Website" class="nav-link">
+                    <span class="nav-icon" aria-hidden="true">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                    </span>
+                    <span class="nav-label">Preview Website</span>
+                </a>
+            </li>
+        </ul>
+
+        <div class="admin-sidebar-footer">
+            <div class="admin-sidebar-user">
+                <div class="admin-sidebar-user-name"><?= e($currentAdmin['full_name'] ?? 'Staff') ?></div>
+                <div class="admin-sidebar-user-role"><?= e($adminRole) ?></div>
+            </div>
+            <a href="logout.php" class="admin-sidebar-logout" title="Log Out">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+                <span class="logout-label">Log Out</span>
             </a>
-
-            <button type="button" class="mobile-menu-toggle" onclick="document.getElementById('adminNavLinks').classList.toggle('is-open')">
-                &#9776; Menu
-            </button>
-
-            <ul class="admin-links" id="adminNavLinks">
-                <li><a href="dashboard.php" class="<?= $currentPage === 'dashboard.php' ? 'active' : '' ?>">Dashboard</a></li>
-                <li><a href="operations.php" class="<?= $currentPage === 'operations.php' ? 'active' : '' ?>">Operations</a></li>
-                <li><a href="rooms.php" class="<?= in_array($currentPage, ['rooms.php', 'room-photos.php']) ? 'active' : '' ?>">Rooms</a></li>
-                <li><a href="bookings.php" class="<?= in_array($currentPage, ['bookings.php', 'booking-details.php']) ? 'active' : '' ?>">Bookings</a></li>
-                <li><a href="guests.php" class="<?= $currentPage === 'guests.php' ? 'active' : '' ?>">Guests</a></li>
-                <li><a href="payments.php" class="<?= $currentPage === 'payments.php' ? 'active' : '' ?>">Payments<?= $navPendingPaymentsCount > 0 ? ' <span style="background:#D97706; color:#FFF; font-size:0.72rem; padding:1px 6px; border-radius:10px; font-weight:700;">' . $navPendingPaymentsCount . '</span>' : '' ?></a></li>
-                <?php if (in_array($currentAdmin['role'] ?? '', ['admin', 'manager'], true)): ?>
-                    <li><a href="reports.php" class="<?= $currentPage === 'reports.php' ? 'active' : '' ?>">Reports</a></li>
-                <?php endif; ?>
-                <?php if (($currentAdmin['role'] ?? '') === 'admin'): ?>
-                    <li><a href="staff.php" class="<?= $currentPage === 'staff.php' ? 'active' : '' ?>">Staff<?= $navPendingStaffCount > 0 ? ' <span style="background:#D97706; color:#FFF; font-size:0.72rem; padding:1px 6px; border-radius:10px; font-weight:700;">' . $navPendingStaffCount . '</span>' : '' ?></a></li>
-                <?php endif; ?>
-                <li><a href="payment-methods.php" class="<?= $currentPage === 'payment-methods.php' ? 'active' : '' ?>">Payment Settings</a></li>
-                <li><a href="../rooms.php" target="_blank" rel="noopener">Preview Website &nearr;</a></li>            </ul>
-
-            <div class="admin-user-menu">
-                <div class="admin-user-info">
-                    <div class="admin-user-name"><?= e($currentAdmin['full_name'] ?? 'Staff') ?></div>
-                    <div class="admin-user-role"><?= e($currentAdmin['role'] ?? 'Admin') ?></div>
-                </div>
-                <a href="logout.php" class="btn-logout">Log Out</a>
-            </div>
         </div>
-    </nav>
+    </aside>
 
-    <main class="admin-container">
+    <!-- Mobile Backdrop Overlay -->
+    <div class="admin-sidebar-overlay" id="adminSidebarOverlay"></div>
 
-        <?php if ($flashSuccess = get_flash('success')): ?>
-            <div class="flash-alert success">
-                <span><?= e($flashSuccess) ?></span>
+    <!-- Right Content Shell -->
+    <div class="admin-shell">
+        <header class="admin-topbar">
+            <div class="admin-topbar-left">
+                <button type="button" class="mobile-sidebar-toggle" id="mobileSidebarToggle" aria-label="Open navigation menu" aria-controls="adminSidebar" aria-expanded="false">
+                    &#9776; Menu
+                </button>
+                <div class="admin-topbar-context">
+                    Signed in as: <strong><?= e($currentAdmin['full_name'] ?? 'Staff') ?></strong>
+                </div>
             </div>
-        <?php endif; ?>
-
-        <?php if ($flashError = get_flash('error')): ?>
-            <div class="flash-alert error">
-                <span><?= e($flashError) ?></span>
+            <div class="admin-topbar-right">
+                <span class="admin-role-pill"><?= e($adminRole) ?></span>
             </div>
-        <?php endif; ?>
+        </header>
+
+        <main class="admin-container">
+
+            <?php if ($flashSuccess = get_flash('success')): ?>
+                <div class="flash-alert success">
+                    <span class="flash-icon" aria-hidden="true">&#10003;</span>
+                    <span><?= e($flashSuccess) ?></span>
+                </div>
+            <?php endif; ?>
+
+            <?php if ($flashError = get_flash('error')): ?>
+                <div class="flash-alert error">
+                    <span class="flash-icon" aria-hidden="true">&#10007;</span>
+                    <span><?= e($flashError) ?></span>
+                </div>
+            <?php endif; ?>
+
+            <!-- Toast notification container (populated by JS) -->
+            <div class="toast-container" aria-live="polite" aria-atomic="true"></div>

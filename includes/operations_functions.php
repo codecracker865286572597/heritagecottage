@@ -12,24 +12,30 @@ require_once __DIR__ . '/helpers.php';
 require_once __DIR__ . '/payment_functions.php';
 
 /**
- * Record an operational audit log entry (non-fatal).
+ * Record an operational audit log entry.
+ * Non-fatal: returns false on failure but does not throw, so the calling
+ * operation can still complete. Errors are logged with context for visibility.
+ * 
+ * @return bool true if the audit entry was written, false otherwise
  */
-function log_operation(PDO $pdo, string $actionType, ?int $bookingId, ?int $roomId, ?int $adminId, ?string $notes = null): void
+function log_operation(PDO $pdo, string $actionType, ?int $bookingId, ?int $roomId, ?int $adminId, ?string $notes = null): bool
 {
     try {
         $stmt = $pdo->prepare('
             INSERT INTO operation_logs (action_type, booking_id, room_id, admin_id, notes)
             VALUES (:action_type, :booking_id, :room_id, :admin_id, :notes)
         ');
-        $stmt->execute([
+        $result = $stmt->execute([
             ':action_type' => $actionType,
             ':booking_id'  => $bookingId,
             ':room_id'     => $roomId,
             ':admin_id'    => $adminId,
             ':notes'       => ($notes !== null && trim($notes) !== '') ? trim($notes) : null,
         ]);
+        return (bool)$result;
     } catch (Exception $e) {
-        error_log('log_operation error: ' . $e->getMessage());
+        error_log('log_operation error (action=' . $actionType . ', booking_id=' . var_export($bookingId, true) . ', room_id=' . var_export($roomId, true) . ', admin_id=' . var_export($adminId, true) . '): ' . $e->getMessage());
+        return false;
     }
 }
 
@@ -194,6 +200,23 @@ function check_in_guest(PDO $pdo, int $bookingId, int $adminId, string $notes = 
         }
 
         if ($row['room_status'] !== 'active') {
+            $pdo->rollBack();
+            return ['success' => false, 'error' => 'Allocated room (' . $row['room_number'] . ') is currently under maintenance or out of service.'];
+        }
+
+        // Lock the room row to prevent concurrent check-ins into the same room.
+        // Lock ordering is consistent: booking row (already locked above) -> room row.
+        $roomLockStmt = $pdo->prepare('
+            SELECT room_id, status, housekeeping_status
+            FROM rooms
+            WHERE room_id = :rid
+            FOR UPDATE
+        ');
+        $roomLockStmt->execute([':rid' => (int)$row['room_id']]);
+        $lockedRoom = $roomLockStmt->fetch();
+
+        // Re-verify room status using the freshly locked room row (it could have changed since the booking read)
+        if ($lockedRoom['status'] !== 'active') {
             $pdo->rollBack();
             return ['success' => false, 'error' => 'Allocated room (' . $row['room_number'] . ') is currently under maintenance or out of service.'];
         }
@@ -414,7 +437,19 @@ function update_room_operational_status(PDO $pdo, int $roomId, string $status, i
     $notes = trim($notes);
 
     try {
+        $pdo->beginTransaction();
+
+        // Lock the room row to prevent concurrent status changes and check-ins.
+        // Lock ordering is consistent: room row is locked first here (no booking row involved).
+        $lockStmt = $pdo->prepare('SELECT room_id, status FROM rooms WHERE room_id = :rid FOR UPDATE');
+        $lockStmt->execute([':rid' => $roomId]);
+        if (!$lockStmt->fetch()) {
+            $pdo->rollBack();
+            return ['success' => false, 'error' => 'Room not found.'];
+        }
+
         if ($status !== 'active') {
+            // Recheck occupancy inside the transaction with the room row locked.
             $occStmt = $pdo->prepare('
                 SELECT COUNT(*)
                 FROM booking_rooms br
@@ -423,6 +458,7 @@ function update_room_operational_status(PDO $pdo, int $roomId, string $status, i
             ');
             $occStmt->execute([':rid' => $roomId]);
             if ((int)$occStmt->fetchColumn() > 0) {
+                $pdo->rollBack();
                 return ['success' => false, 'error' => 'Cannot mark an occupied room as maintenance or out of service while a guest is checked in.'];
             }
         }
@@ -435,9 +471,13 @@ function update_room_operational_status(PDO $pdo, int $roomId, string $status, i
             $stmt->execute([':status' => $status, ':rid' => $roomId]);
         }
 
+        $pdo->commit();
         log_operation($pdo, 'room_status_changed', null, $roomId, $adminId, 'Operational status set to ' . ucfirst($status) . ($notes !== '' ? ' — ' . $notes : ''));
         return ['success' => true, 'error' => null];
     } catch (Exception $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
         error_log('update_room_operational_status error: ' . $e->getMessage());
         return ['success' => false, 'error' => 'Database error while updating room status.'];
     }
@@ -538,6 +578,8 @@ function get_arrivals_for_date(PDO $pdo, ?string $date = null): array
 
 /**
  * Retrieve departures for a given date (defaults to today).
+ * Only returns guests scheduled to depart on the exact date (check_out = :dt).
+ * Overdue guests (check_out < :dt, still checked_in) are excluded — use get_overdue_departures() for those.
  */
 function get_departures_for_date(PDO $pdo, ?string $date = null): array
 {
@@ -553,7 +595,34 @@ function get_departures_for_date(PDO $pdo, ?string $date = null): array
         LEFT JOIN rooms r ON r.room_id = br.room_id
         LEFT JOIN room_types rt ON rt.room_type_id = r.room_type_id
         LEFT JOIN payments p ON p.booking_id = b.booking_id
-        WHERE b.check_out <= :dt
+        WHERE b.check_out = :dt
+          AND b.booking_status = "checked_in"
+        GROUP BY b.booking_id
+        ORDER BY b.check_out ASC, r.room_number ASC
+    ');
+    $stmt->execute([':dt' => $date]);
+    return $stmt->fetchAll();
+}
+
+/**
+ * Retrieve overdue departures: checked-in guests whose scheduled check-out date has passed.
+ */
+function get_overdue_departures(PDO $pdo, ?string $date = null): array
+{
+    $date = $date ?: date('Y-m-d');
+    $stmt = $pdo->prepare('
+        SELECT
+            b.*,
+            r.room_number,
+            rt.type_name,
+            COALESCE(SUM(CASE WHEN p.payment_status = "verified" THEN p.amount ELSE 0 END), 0) AS verified_paid,
+            DATEDIFF(:dt, b.check_out) AS days_overdue
+        FROM bookings b
+        LEFT JOIN booking_rooms br ON br.booking_id = b.booking_id
+        LEFT JOIN rooms r ON r.room_id = br.room_id
+        LEFT JOIN room_types rt ON rt.room_type_id = r.room_type_id
+        LEFT JOIN payments p ON p.booking_id = b.booking_id
+        WHERE b.check_out < :dt
           AND b.booking_status = "checked_in"
         GROUP BY b.booking_id
         ORDER BY b.check_out ASC, r.room_number ASC
@@ -731,5 +800,230 @@ function get_booking_operation_logs(PDO $pdo, int $bookingId): array
     } catch (Exception $e) {
         error_log('get_booking_operation_logs error: ' . $e->getMessage());
         return [];
+    }
+}
+
+/**
+ * Deactivate a room (set status = 'inactive'). The room remains in the database
+ * with all history intact and can be reactivated later. Cannot deactivate while
+ * a guest is checked in.
+ */
+function deactivate_room(PDO $pdo, int $roomId, int $adminId, string $notes = ''): array
+{
+    $notes = trim($notes);
+
+    try {
+        $pdo->beginTransaction();
+
+        // Lock the room row
+        $lockStmt = $pdo->prepare('SELECT room_id, room_number, status FROM rooms WHERE room_id = :rid FOR UPDATE');
+        $lockStmt->execute([':rid' => $roomId]);
+        $room = $lockStmt->fetch();
+
+        if (!$room) {
+            $pdo->rollBack();
+            return ['success' => false, 'error' => 'Room not found.'];
+        }
+
+        if ($room['status'] === 'inactive') {
+            $pdo->rollBack();
+            return ['success' => false, 'error' => 'Room ' . $room['room_number'] . ' is already inactive.'];
+        }
+
+        // Cannot deactivate while occupied
+        $occStmt = $pdo->prepare('
+            SELECT COUNT(*)
+            FROM booking_rooms br
+            JOIN bookings b ON b.booking_id = br.booking_id
+            WHERE br.room_id = :rid AND b.booking_status = "checked_in"
+        ');
+        $occStmt->execute([':rid' => $roomId]);
+        if ((int)$occStmt->fetchColumn() > 0) {
+            $pdo->rollBack();
+            return ['success' => false, 'error' => 'Cannot deactivate Room ' . $room['room_number'] . ' while a guest is checked in.'];
+        }
+
+        $stmt = $pdo->prepare('UPDATE rooms SET status = "inactive", notes = :notes WHERE room_id = :rid');
+        $stmt->execute([
+            ':notes' => $notes !== '' ? $notes : null,
+            ':rid'   => $roomId,
+        ]);
+
+        $pdo->commit();
+        log_operation($pdo, 'room_deactivated', null, $roomId, $adminId, 'Room ' . $room['room_number'] . ' deactivated' . ($notes !== '' ? ' — ' . $notes : ''));
+        return ['success' => true, 'room_number' => $room['room_number'], 'error' => null];
+    } catch (Exception $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        error_log('deactivate_room error: ' . $e->getMessage());
+        return ['success' => false, 'error' => 'Database error while deactivating room.'];
+    }
+}
+
+/**
+ * Reactivate an inactive room (set status = 'active').
+ */
+function reactivate_room(PDO $pdo, int $roomId, int $adminId, string $notes = ''): array
+{
+    $notes = trim($notes);
+
+    try {
+        $pdo->beginTransaction();
+
+        $lockStmt = $pdo->prepare('SELECT room_id, room_number, status FROM rooms WHERE room_id = :rid FOR UPDATE');
+        $lockStmt->execute([':rid' => $roomId]);
+        $room = $lockStmt->fetch();
+
+        if (!$room) {
+            $pdo->rollBack();
+            return ['success' => false, 'error' => 'Room not found.'];
+        }
+
+        if ($room['status'] !== 'inactive') {
+            $pdo->rollBack();
+            return ['success' => false, 'error' => 'Room ' . $room['room_number'] . ' is not inactive.'];
+        }
+
+        $stmt = $pdo->prepare('UPDATE rooms SET status = "active", notes = :notes WHERE room_id = :rid');
+        $stmt->execute([
+            ':notes' => $notes !== '' ? $notes : null,
+            ':rid'   => $roomId,
+        ]);
+
+        $pdo->commit();
+        log_operation($pdo, 'room_reactivated', null, $roomId, $adminId, 'Room ' . $room['room_number'] . ' reactivated' . ($notes !== '' ? ' — ' . $notes : ''));
+        return ['success' => true, 'room_number' => $room['room_number'], 'error' => null];
+    } catch (Exception $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        error_log('reactivate_room error: ' . $e->getMessage());
+        return ['success' => false, 'error' => 'Database error while reactivating room.'];
+    }
+}
+
+/**
+ * Permanently delete a room. Only allowed when the room has never been used:
+ * no booking_rooms references, no operation_logs references, and no payments.
+ * Never uses cascading deletion that would destroy bookings or financial records.
+ * Restricted to administrators.
+ */
+function delete_room(PDO $pdo, int $roomId, int $adminId): array
+{
+    try {
+        $pdo->beginTransaction();
+
+        // Verify room exists
+        $roomStmt = $pdo->prepare('SELECT room_id, room_number, status FROM rooms WHERE room_id = :rid FOR UPDATE');
+        $roomStmt->execute([':rid' => $roomId]);
+        $room = $roomStmt->fetch();
+
+        if (!$room) {
+            $pdo->rollBack();
+            return ['success' => false, 'error' => 'Room not found.'];
+        }
+
+        $roomNumber = $room['room_number'];
+
+        // Check for booking references (FK RESTRICT would also block, but we check first for a clean error)
+        $brStmt = $pdo->prepare('SELECT COUNT(*) FROM booking_rooms WHERE room_id = :rid');
+        $brStmt->execute([':rid' => $roomId]);
+        $bookingRefs = (int)$brStmt->fetchColumn();
+        if ($bookingRefs > 0) {
+            $pdo->rollBack();
+            return ['success' => false, 'error' => 'Cannot delete Room ' . $roomNumber . ': it has existing booking records. Use deactivate instead.'];
+        }
+
+        // Check for operational history
+        $olStmt = $pdo->prepare('SELECT COUNT(*) FROM operation_logs WHERE room_id = :rid');
+        $olStmt->execute([':rid' => $roomId]);
+        $opRefs = (int)$olStmt->fetchColumn();
+        if ($opRefs > 0) {
+            $pdo->rollBack();
+            return ['success' => false, 'error' => 'Cannot delete Room ' . $roomNumber . ': it has operational history. Use deactivate instead.'];
+        }
+
+        // Check if occupied
+        $occStmt = $pdo->prepare('
+            SELECT COUNT(*) FROM booking_rooms br
+            JOIN bookings b ON b.booking_id = br.booking_id
+            WHERE br.room_id = :rid AND b.booking_status = "checked_in"
+        ');
+        $occStmt->execute([':rid' => $roomId]);
+        if ((int)$occStmt->fetchColumn() > 0) {
+            $pdo->rollBack();
+            return ['success' => false, 'error' => 'Cannot delete Room ' . $roomNumber . ' while a guest is checked in.'];
+        }
+
+        $stmt = $pdo->prepare('DELETE FROM rooms WHERE room_id = :rid');
+        $stmt->execute([':rid' => $roomId]);
+
+        $pdo->commit();
+        log_operation($pdo, 'room_deleted', null, null, $adminId, 'Room ' . $roomNumber . ' permanently deleted');
+        return ['success' => true, 'room_number' => $roomNumber, 'error' => null];
+    } catch (Exception $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        error_log('delete_room error: ' . $e->getMessage());
+        return ['success' => false, 'error' => 'Database error while deleting room.'];
+    }
+}
+
+/**
+ * Update a room's number. Preserves the room ID and all foreign-key relationships.
+ * Historical bookings continue referencing the same room record.
+ * Validates that the new room number is not already assigned to another room.
+ */
+function update_room_number(PDO $pdo, int $roomId, string $newRoomNumber, int $adminId): array
+{
+    $newRoomNumber = trim($newRoomNumber);
+
+    if ($newRoomNumber === '') {
+        return ['success' => false, 'error' => 'Room number is required.'];
+    }
+
+    try {
+        $pdo->beginTransaction();
+
+        // Verify room exists and get current number
+        $roomStmt = $pdo->prepare('SELECT room_id, room_number, status FROM rooms WHERE room_id = :rid FOR UPDATE');
+        $roomStmt->execute([':rid' => $roomId]);
+        $room = $roomStmt->fetch();
+
+        if (!$room) {
+            $pdo->rollBack();
+            return ['success' => false, 'error' => 'Room not found.'];
+        }
+
+        $oldRoomNumber = $room['room_number'];
+
+        // No change needed
+        if ($oldRoomNumber === $newRoomNumber) {
+            $pdo->rollBack();
+            return ['success' => false, 'error' => 'The new room number is the same as the current one.'];
+        }
+
+        // Validate uniqueness
+        $checkStmt = $pdo->prepare('SELECT COUNT(*) FROM rooms WHERE room_number = :rn AND room_id != :rid');
+        $checkStmt->execute([':rn' => $newRoomNumber, ':rid' => $roomId]);
+        if ((int)$checkStmt->fetchColumn() > 0) {
+            $pdo->rollBack();
+            return ['success' => false, 'error' => 'Room number "' . $newRoomNumber . '" is already assigned to another room.'];
+        }
+
+        $stmt = $pdo->prepare('UPDATE rooms SET room_number = :rn WHERE room_id = :rid');
+        $stmt->execute([':rn' => $newRoomNumber, ':rid' => $roomId]);
+
+        $pdo->commit();
+        log_operation($pdo, 'room_number_changed', null, $roomId, $adminId, 'Room number changed from "' . $oldRoomNumber . '" to "' . $newRoomNumber . '"');
+        return ['success' => true, 'room_number' => $newRoomNumber, 'old_room_number' => $oldRoomNumber, 'error' => null];
+    } catch (Exception $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        error_log('update_room_number error: ' . $e->getMessage());
+        return ['success' => false, 'error' => 'Database error while updating room number.'];
     }
 }

@@ -9,7 +9,7 @@ require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/helpers.php';
 require_once __DIR__ . '/../includes/operations_functions.php';
 
-require_admin_login();
+require_admin_login(['admin', 'manager', 'receptionist']);
 
 $selectedEmail = trim($_GET['email'] ?? '');
 $searchQuery   = trim($_GET['q'] ?? '');

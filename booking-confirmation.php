@@ -189,7 +189,10 @@ require_once __DIR__ . '/includes/header.php';
                     <div style="font-size: 0.85rem; color: var(--muted); text-transform: uppercase; font-weight: 600; margin-bottom: 4px;">
                         Your Official Booking Reference
                     </div>
-                    <div class="ref-code"><?= e($booking['booking_reference']) ?></div>
+                    <div style="position:relative;display:inline-flex;align-items:center;gap:8px;">
+                        <div class="ref-code copyable" id="refCode"><?= e($booking['booking_reference']) ?></div>
+                        <button type="button" class="btn-print" data-copy="<?= e($booking['booking_reference']) ?>" style="padding:6px 12px;font-size:0.8rem;margin-left:6px;">Copy</button>
+                    </div>
                     <div style="font-size: 0.82rem; color: var(--muted); margin-top: 4px;">
                         Please save or screenshot this reference number for check-in.
                     </div>
@@ -245,18 +248,22 @@ require_once __DIR__ . '/includes/header.php';
                             You may settle your payment using any of the official hotel payment channels below:
                         </p>
                         <?php foreach ($paymentMethods as $pm): ?>
-                            <div style="margin-bottom: 10px; padding: 10px; background: #FFF; border-radius: 6px; border: 1px solid rgba(0,0,0,0.06); font-size: 0.9rem;">
-                                <strong><?= e($pm['method_name']) ?></strong>
-                                <?php if (!empty($pm['account_number'])): ?>
-                                    &bull; Account / Phone: <code><?= e($pm['account_number']) ?></code>
-                                <?php endif; ?>
-                                <?php if (!empty($pm['account_name'])): ?>
-                                    (Name: <?= e($pm['account_name']) ?>)
-                                <?php endif; ?>
-                                <?php if (!empty($pm['instructions'])): ?>
-                                    <div style="color: var(--muted); font-size: 0.82rem; margin-top: 4px;"><?= e($pm['instructions']) ?></div>
-                                <?php endif; ?>
-                            </div>
+                                <div style="margin-bottom: 10px; padding: 10px; background: #FFF; border-radius: 6px; border: 1px solid rgba(0,0,0,0.06); font-size: 0.9rem;">
+                                    <strong><?= e($pm['method_name']) ?></strong>
+                                    <?php if (!empty($pm['account_number'])): ?>
+                                        &bull; Account / Phone: 
+                                        <span class="copyable" style="position:relative;display:inline-block;">
+                                            <code><?= e($pm['account_number']) ?></code>
+                                            <button type="button" class="btn-print" data-copy="<?= e($pm['account_number']) ?>" style="padding:3px 8px;font-size:0.72rem;margin-left:6px;vertical-align:middle;">Copy</button>
+                                        </span>
+                                    <?php endif; ?>
+                                    <?php if (!empty($pm['account_name'])): ?>
+                                        (Name: <?= e($pm['account_name']) ?>)
+                                    <?php endif; ?>
+                                    <?php if (!empty($pm['instructions'])): ?>
+                                        <div style="color: var(--muted); font-size: 0.82rem; margin-top: 4px;"><?= e($pm['instructions']) ?></div>
+                                    <?php endif; ?>
+                                </div>
                         <?php endforeach; ?>
                     <?php else: ?>
                         <p style="font-size: 0.9rem; color: var(--muted); line-height: 1.5;">

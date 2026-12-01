@@ -23,6 +23,27 @@ if (session_status() === PHP_SESSION_NONE) {
     ];
     session_set_cookie_params($cookieParams);
     session_start();
+
+    // Always initialize the CSRF token at session start so it exists from the
+    // beginning of a session, independent of when csrf_field() is first called.
+    // This prevents token mismatch when a form is rendered before any CSRF field
+    // is emitted, or when admin_login() regenerates the token after a form is open.
+    if (empty($_SESSION['csrf_token'])) {
+        $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+    }
+
+    // Apply production security headers (defense in depth). Only when headers
+    // have not already been sent, and only on non-API/non-AJAX HTML responses.
+    if (!headers_sent() && strpos($_SERVER['REQUEST_URI'] ?? '', '/api/') === false) {
+        $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off');
+        header('X-Content-Type-Options: nosniff');
+        header('X-Frame-Options: DENY');
+        header('X-XSS-Protection: 1; mode=block');
+        header('Referrer-Policy: strict-origin-when-cross-origin');
+        if ($isHttps) {
+            header('Strict-Transport-Security: max-age=31536000; includeSubDomains');
+        }
+    }
 }
 
 require_once __DIR__ . '/helpers.php';
@@ -68,6 +89,22 @@ function require_admin_login(array $allowedRoles = []): void {
         header('Location: dashboard.php');
         exit;
     }
+}
+
+/**
+ * Enforce role-based authorization for a specific operation.
+ * Returns true if the current admin is authorized, false otherwise.
+ * Does not redirect — intended for fine-grained operation-level checks.
+ * 
+ * @param array $allowedRoles Roles permitted to perform the operation
+ * @return bool
+ */
+function is_authorized(array $allowedRoles): bool {
+    $admin = get_current_admin();
+    if (!$admin) {
+        return false;
+    }
+    return in_array($admin['role'] ?? '', $allowedRoles, true);
 }
 
 /**

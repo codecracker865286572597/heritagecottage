@@ -19,6 +19,6 @@ return [
     'encryption' => getenv('SMTP_ENCRYPTION') ?: 'tls', // 'tls' = STARTTLS (port 587)
     'username'   => getenv('SMTP_USERNAME') ?: '',       // e.g. yourhotel@gmail.com
     'password'   => getenv('SMTP_PASSWORD') ?: '',       // 16-char Gmail App Password
-    'from_email' => getenv('SMTP_FROM_EMAIL') ?: 'Hyerafrancis9@gmail.com',
+    'from_email' => getenv('SMTP_FROM_EMAIL') ?: '',
     'from_name'  => getenv('SMTP_FROM_NAME') ?: 'Heritage Cottage Hotel',
 ];

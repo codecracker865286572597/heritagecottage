@@ -26,7 +26,7 @@ $extraStyles = $extraStyles ?? [];
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600&family=Playfair+Display:wght@400;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="styles.css">
+    <link rel="stylesheet" href="styles.css?v=2">
     <?php foreach ($extraStyles as $cssFile): ?>
         <link rel="stylesheet" href="<?= htmlspecialchars($cssFile, ENT_QUOTES, 'UTF-8') ?>">
     <?php endforeach; ?>
@@ -52,3 +52,6 @@ $extraStyles = $extraStyles ?? [];
             </button>
         </div>
     </header>
+
+    <!-- Toast notification container (populated by JS) -->
+    <div class="toast-container" aria-live="polite" aria-atomic="true"></div>

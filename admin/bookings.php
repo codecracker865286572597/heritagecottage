@@ -11,7 +11,7 @@ require_once __DIR__ . '/../includes/payment_functions.php';
 require_once __DIR__ . '/../includes/operations_functions.php';
 
 // Strictly enforce administrative session
-require_admin_login();
+require_admin_login(['admin', 'manager', 'receptionist']);
 $currentAdmin = get_current_admin();
 
 // ==========================================

@@ -33,6 +33,7 @@ function _format_report_rows(array $report): array
         ['Verified Payments Collected', format_price($r['verified_collected'])],
         ['Pending Verification Amount', format_price($r['pending_amount'])],
         ['Refunded Amount', format_price($r['refunded_amount'])],
+        ['Net Revenue (After Refunds)', format_price($r['net_revenue'])],
         ['Outstanding Booking Balances', format_price($r['outstanding_balance'])],
         ['Occupancy Rate (Room-Nights)', $o['occupancy_pct'] . '% (' . $o['occupied_room_nights'] . ' / ' . $o['available_room_nights'] . ' room-nights)'],
         ['Active Physical Rooms', $o['active_rooms'] . ' of ' . $o['total_rooms']],
@@ -41,12 +42,27 @@ function _format_report_rows(array $report): array
         ['Average Length of Stay', $g['avg_length_of_stay'] . ' night(s)'],
     ];
 
-    $methodRows = [['Payment Method', 'Transactions', 'Verified Amount']];
+    $methodRows = [['Payment Method', 'Transactions', 'Verified Amount', '% Share']];
     foreach ($r['method_breakdown'] as $m) {
         $methodRows[] = [
             ucwords(str_replace('_', ' ', $m['payment_method'])),
             (string)$m['txn_count'],
             format_price($m['total_amount']),
+            ($m['share_pct'] ?? 0) . '%',
+        ];
+    }
+
+    $outstandingRows = [['Booking Ref', 'Guest', 'Check-In', 'Check-Out', 'Status', 'Booking Value', 'Verified Paid', 'Outstanding']];
+    foreach (($r['outstanding_bookings'] ?? []) as $ob) {
+        $outstandingRows[] = [
+            $ob['booking_reference'],
+            $ob['guest_name'],
+            $ob['check_in'],
+            $ob['check_out'],
+            ucfirst($ob['booking_status']),
+            format_price($ob['total_amount']),
+            format_price($ob['verified_paid']),
+            format_price($ob['outstanding_balance']),
         ];
     }
 
@@ -80,10 +96,11 @@ function _format_report_rows(array $report): array
     }
 
     return [
-        'summary'    => $summaryRows,
-        'methods'    => $methodRows,
-        'categories' => $categoryRows,
-        'guests'     => $guestRows,
+        'summary'     => $summaryRows,
+        'methods'     => $methodRows,
+        'outstanding' => $outstandingRows,
+        'categories'  => $categoryRows,
+        'guests'      => $guestRows,
     ];
 }
 
@@ -102,10 +119,11 @@ function generate_report_csv_string(array $report): string
     fputcsv($fp, []);
 
     $titles = [
-        'summary'    => 'EXECUTIVE SUMMARY',
-        'methods'    => 'VERIFIED PAYMENTS BY METHOD',
-        'categories' => 'ROOM CATEGORY PERFORMANCE',
-        'guests'     => 'GUEST ANALYTICS',
+        'summary'     => 'EXECUTIVE SUMMARY',
+        'methods'     => 'VERIFIED PAYMENTS BY METHOD',
+        'outstanding' => 'OUTSTANDING BALANCES REPORT',
+        'categories'  => 'ROOM CATEGORY PERFORMANCE',
+        'guests'      => 'GUEST ANALYTICS',
     ];
 
     foreach ($titles as $key => $title) {
@@ -140,6 +158,9 @@ function generate_report_xlsx_string(array $report): string
     $allRows[] = [];
     $allRows[] = ['VERIFIED PAYMENTS BY METHOD'];
     foreach ($sections['methods'] as $r) { $allRows[] = $r; }
+    $allRows[] = [];
+    $allRows[] = ['OUTSTANDING BALANCES REPORT'];
+    foreach ($sections['outstanding'] as $r) { $allRows[] = $r; }
     $allRows[] = [];
     $allRows[] = ['ROOM CATEGORY PERFORMANCE'];
     foreach ($sections['categories'] as $r) { $allRows[] = $r; }
@@ -278,15 +299,33 @@ function generate_report_pdf_string(array $report): string
 
     // 2. Payment Methods
     _pdf_section_title($pdf, 'Verified Payments by Method');
-    $mWidths = [70, 50, 70];
+    $mWidths = [60, 35, 60, 35];
     foreach ($sections['methods'] as $idx => $row) {
         $pdf->SetFont('Arial', $idx === 0 ? 'B' : '', 9);
         $pdf->SetFillColor(244, 241, 232);
         $pdf->Cell($mWidths[0], 6, _pdf_txt($row[0]), 1, 0, 'L', $idx === 0);
         $pdf->Cell($mWidths[1], 6, _pdf_txt($row[1]), 1, 0, 'C', $idx === 0);
-        $pdf->Cell($mWidths[2], 6, _pdf_txt($row[2]), 1, 1, 'R', $idx === 0);
+        $pdf->Cell($mWidths[2], 6, _pdf_txt($row[2]), 1, 0, 'R', $idx === 0);
+        $pdf->Cell($mWidths[3], 6, _pdf_txt($row[3]), 1, 1, 'R', $idx === 0);
     }
     $pdf->Ln(5);
+
+    // 2b. Outstanding Balances (Top 20)
+    if (count($sections['outstanding']) > 1) {
+        _pdf_section_title($pdf, 'Outstanding Balances Report');
+        $oWidths = [28, 38, 22, 22, 22, 29, 29];
+        foreach (array_slice($sections['outstanding'], 0, 21) as $idx => $row) {
+            $pdf->SetFont('Arial', $idx === 0 ? 'B' : '', 7.5);
+            $pdf->SetFillColor(244, 241, 232);
+            $cols = [$row[0], $row[1], $row[2], $row[4], $row[5], $row[6], $row[7]];
+            foreach ($cols as $i => $cell) {
+                $align = ($i >= 4) ? 'R' : 'L';
+                $ln    = ($i === count($cols) - 1) ? 1 : 0;
+                $pdf->Cell($oWidths[$i], 6, _pdf_txt(substr($cell, 0, 20)), 1, $ln, $align, $idx === 0);
+            }
+        }
+        $pdf->Ln(5);
+    }
 
     // 3. Room Category Performance
     _pdf_section_title($pdf, 'Room Category Performance');

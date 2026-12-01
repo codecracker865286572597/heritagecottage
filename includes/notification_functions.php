@@ -14,6 +14,7 @@
 
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/helpers.php';
+require_once __DIR__ . '/operations_functions.php';
 
 // Load PHPMailer (Composer autoload if present, otherwise bundled src files)
 if (file_exists(__DIR__ . '/../vendor/autoload.php')) {
@@ -92,6 +93,155 @@ function send_payment_receipt(PDO $pdo, int $bookingId, int $paymentId): array
 
     return _log_and_send($pdo, $bookingId, $booking['guest_email'], $booking['guest_name'],
                          $subject, 'payment_receipt', $html);
+}
+
+/**
+ * Send (and log) a checkout reminder notification to a departing guest.
+ * 
+ * Only sends for checked-in bookings with an upcoming checkout date.
+ * Prevents duplicate reminders for the same booking.
+ * Does not send for cancelled or completed bookings.
+ * 
+ * @param PDO   $pdo
+ * @param int   $bookingId
+ * @return array [success => bool, logged => bool, delivered => bool, error => string|null]
+ */
+function send_checkout_reminder(PDO $pdo, int $bookingId): array
+{
+    $booking = _load_booking_full($pdo, $bookingId);
+    if (!$booking) {
+        return ['success' => false, 'logged' => false, 'delivered' => false,
+                'error' => 'Booking not found.'];
+    }
+
+    // Only send reminders for checked-in bookings
+    if ($booking['booking_status'] !== 'checked_in') {
+        return ['success' => false, 'logged' => false, 'delivered' => false,
+                'error' => 'Checkout reminders are only sent for checked-in guests.'];
+    }
+
+    // Validate email
+    $email = trim($booking['guest_email']);
+    if ($email === '' || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
+        return ['success' => false, 'logged' => false, 'delivered' => false,
+                'error' => 'Guest email address is missing or invalid.'];
+    }
+
+    // Prevent duplicate reminders for the same booking
+    $dupStmt = $pdo->prepare('
+        SELECT COUNT(*) FROM notification_logs 
+        WHERE booking_id = :bid 
+          AND template_type = \'checkout_reminder\'
+    ');
+    $dupStmt->execute([':bid' => $bookingId]);
+    if ((int)$dupStmt->fetchColumn() > 0) {
+        return ['success' => false, 'logged' => false, 'delivered' => false,
+                'error' => 'A checkout reminder has already been sent for this booking.'];
+    }
+
+    $guest     = htmlspecialchars($booking['guest_name'], ENT_QUOTES, 'UTF-8');
+    $ref       = htmlspecialchars($booking['booking_reference'], ENT_QUOTES, 'UTF-8');
+    $checkOut  = date('D, d M Y', strtotime($booking['check_out']));
+    $roomNum   = htmlspecialchars($booking['room_number'] ?? '—', ENT_QUOTES, 'UTF-8');
+    $roomType  = htmlspecialchars($booking['type_name'] ?? '—', ENT_QUOTES, 'UTF-8');
+    $hotel     = HOTEL_NAME;
+    $hotelPhone = HOTEL_PHONE;
+    $hotelEmail = HOTEL_EMAIL;
+    $primary   = HOTEL_COLOR_PRIMARY;
+    $accent    = HOTEL_COLOR_ACCENT;
+
+    $subject = 'Checkout Reminder – ' . $ref . ' | ' . $hotel;
+    $html    = _render_checkout_reminder_html($guest, $ref, $checkOut, $roomNum, $roomType, $hotel, $hotelPhone, $hotelEmail, $primary, $accent);
+
+    return _log_and_send($pdo, $bookingId, $email, $booking['guest_name'],
+                         $subject, 'checkout_reminder', $html);
+}
+
+/**
+ * Send checkout reminders for all eligible departures on a given date.
+ * Intended for scheduled/cron execution (e.g., daily at a set time).
+ * Does not send real emails during testing if SMTP is not configured;
+ * notifications are logged as logged_offline instead.
+ * 
+ * @param PDO   $pdo
+ * @param string $date Date in Y-m-d format (defaults to tomorrow)
+ * @return array [sent => int, skipped => int, errors => array]
+ */
+function send_checkout_reminders_for_date(PDO $pdo, ?string $date = null): array
+{
+    $date = $date ?: date('Y-m-d', strtotime('+1 day'));
+
+    $departures = get_departures_for_date($pdo, $date);
+
+    $sent = 0;
+    $skipped = 0;
+    $errors = [];
+
+    foreach ($departures as $departure) {
+        $bookingId = (int)$departure['booking_id'];
+        $result = send_checkout_reminder($pdo, $bookingId);
+
+        if ($result['success']) {
+            $sent++;
+        } elseif ($result['error'] === 'A checkout reminder has already been sent for this booking.' ||
+                  $result['error'] === 'Guest email address is missing or invalid.') {
+            $skipped++;
+        } else {
+            $errors[] = ['booking_id' => $bookingId, 'error' => $result['error']];
+        }
+    }
+
+    return [
+        'sent'    => $sent,
+        'skipped' => $skipped,
+        'errors'  => $errors
+    ];
+}
+
+/**
+ * Render HTML for checkout reminder email.
+ */
+function _render_checkout_reminder_html(string $guest, string $ref, string $checkOut,
+                                         string $roomNum, string $roomType,
+                                         string $hotel, string $hotelPhone,
+                                         string $hotelEmail, string $primary, string $accent): string
+{
+    $body = <<<HTML
+<p style="font-size:1.5rem;font-weight:700;color:{$primary};margin:0 0 6px;font-family:Georgia,serif;">Checkout Reminder</p>
+<p style="color:#666;margin:0 0 24px;">Dear {$guest}, this is a friendly reminder about your upcoming departure from <strong>{$hotel}</strong>.</p>
+
+<div style="background:#F4F1E8;border:2px dashed {$accent};border-radius:10px;padding:18px 24px;text-align:center;margin-bottom:28px;">
+  <p style="margin:0 0 4px;font-size:0.78rem;color:#888;text-transform:uppercase;letter-spacing:1px;">Booking Reference</p>
+  <p style="margin:0;font-size:1.8rem;font-weight:800;color:{$primary};letter-spacing:3px;font-family:monospace;">{$ref}</p>
+</div>
+
+<table width="100%" cellpadding="10" cellspacing="0" style="border-collapse:collapse;margin-bottom:24px;">
+  <tr style="background:{$primary};color:#fff;">
+    <th style="padding:10px 14px;text-align:left;font-size:0.82rem;">Detail</th>
+    <th style="padding:10px 14px;text-align:left;font-size:0.82rem;">Information</th>
+  </tr>
+  <tr style="border-bottom:1px solid #eee;"><td style="padding:10px 14px;color:#888;font-size:0.85rem;">Check-Out Date</td><td style="padding:10px 14px;font-weight:600;">{$checkOut} <span style="color:#888;font-weight:400;">(by 11:00)</span></td></tr>
+  <tr style="border-bottom:1px solid #eee;background:#fafaf8;"><td style="padding:10px 14px;color:#888;font-size:0.85rem;">Room</td><td style="padding:10px 14px;font-weight:600;">{$roomType} (Unit {$roomNum})</td></tr>
+</table>
+
+<div style="background:#FEF3C7;border-left:4px solid {$accent};padding:14px 18px;border-radius:0 8px 8px 0;margin-bottom:24px;">
+  <strong style="color:#92400E;">Checkout Instructions</strong>
+  <p style="margin:6px 0 0;font-size:0.88rem;color:#78350F;">
+    Please settle any outstanding balance at the front desk before departure. 
+    Kindly return your room key and complete the checkout formalities by 11:00 on {$checkOut}.
+  </p>
+</div>
+
+<p style="font-size:0.88rem;color:#666;margin:0 0 6px;">For enquiries, contact us:</p>
+<ul style="font-size:0.88rem;color:#555;margin:0;padding-left:18px;">
+  <li>Phone / WhatsApp: <strong>{$hotelPhone}</strong></li>
+  <li>Email: <a href="mailto:{$hotelEmail}" style="color:{$accent};">{$hotelEmail}</a></li>
+</ul>
+
+<p style="margin:28px 0 0;font-size:0.85rem;color:#aaa;">Thank you for staying with {$hotel}. We hope to welcome you again.</p>
+HTML;
+
+    return _email_wrapper('Checkout Reminder – ' . $ref . ' | ' . $hotel, $body);
 }
 
 /**

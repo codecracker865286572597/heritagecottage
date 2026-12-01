@@ -9,7 +9,7 @@ require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/operations_functions.php';
 
 // Strictly enforce authentication before processing any requests
-require_admin_login();
+require_admin_login(['admin', 'manager', 'receptionist']);
 $currentAdmin = get_current_admin();
 
 $action = $_GET['action'] ?? 'list';
@@ -204,6 +204,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     // ACTION: UPDATE PHYSICAL ROOM STATUS
     // ------------------------------------------
     elseif ($postAction === 'update_physical_room_status') {
+        if (!is_authorized(['admin', 'manager'])) {
+            set_flash('error', 'Access denied. Only administrators and managers can change room operational status.');
+            header('Location: rooms.php?action=manage_rooms&id=' . $targetTypeId);
+            exit;
+        }
         $targetRoomId = (int)($_POST['room_id'] ?? 0);
         $targetTypeId = (int)($_POST['room_type_id'] ?? 0);
         $newStatus = $_POST['status'] ?? 'active';
@@ -211,6 +216,85 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($targetRoomId > 0) {
             $res = update_room_operational_status($pdo, $targetRoomId, $newStatus, (int)$currentAdmin['admin_id']);
             set_flash($res['success'] ? 'success' : 'error', $res['success'] ? 'Room status updated to ' . ucfirst($newStatus) . '.' : ($res['error'] ?? 'Failed to update room status.'));
+        }
+        header('Location: rooms.php?action=manage_rooms&id=' . $targetTypeId);
+        exit;
+    }
+
+    // ------------------------------------------
+    // ACTION: DEACTIVATE ROOM
+    // ------------------------------------------
+    elseif ($postAction === 'deactivate_room') {
+        if (!is_authorized(['admin'])) {
+            set_flash('error', 'Access denied. Only administrators can deactivate rooms.');
+            header('Location: rooms.php?action=manage_rooms&id=' . $targetTypeId);
+            exit;
+        }
+        $targetRoomId = (int)($_POST['room_id'] ?? 0);
+        $targetTypeId = (int)($_POST['room_type_id'] ?? 0);
+        $notes = trim($_POST['notes'] ?? '');
+        if ($targetRoomId > 0) {
+            $res = deactivate_room($pdo, $targetRoomId, (int)$currentAdmin['admin_id'], $notes);
+            set_flash($res['success'] ? 'success' : 'error', $res['success'] ? 'Room ' . ($res['room_number'] ?? '') . ' deactivated.' : ($res['error'] ?? 'Failed to deactivate room.'));
+        }
+        header('Location: rooms.php?action=manage_rooms&id=' . $targetTypeId);
+        exit;
+    }
+
+    // ------------------------------------------
+    // ACTION: REACTIVATE ROOM
+    // ------------------------------------------
+    elseif ($postAction === 'reactivate_room') {
+        if (!is_authorized(['admin'])) {
+            set_flash('error', 'Access denied. Only administrators can reactivate rooms.');
+            header('Location: rooms.php?action=manage_rooms&id=' . $targetTypeId);
+            exit;
+        }
+        $targetRoomId = (int)($_POST['room_id'] ?? 0);
+        $targetTypeId = (int)($_POST['room_type_id'] ?? 0);
+        $notes = trim($_POST['notes'] ?? '');
+        if ($targetRoomId > 0) {
+            $res = reactivate_room($pdo, $targetRoomId, (int)$currentAdmin['admin_id'], $notes);
+            set_flash($res['success'] ? 'success' : 'error', $res['success'] ? 'Room ' . ($res['room_number'] ?? '') . ' reactivated.' : ($res['error'] ?? 'Failed to reactivate room.'));
+        }
+        header('Location: rooms.php?action=manage_rooms&id=' . $targetTypeId);
+        exit;
+    }
+
+    // ------------------------------------------
+    // ACTION: PERMANENTLY DELETE ROOM
+    // ------------------------------------------
+    elseif ($postAction === 'delete_room') {
+        if (!is_authorized(['admin'])) {
+            set_flash('error', 'Access denied. Only administrators can permanently delete rooms.');
+            header('Location: rooms.php?action=manage_rooms&id=' . $targetTypeId);
+            exit;
+        }
+        $targetRoomId = (int)($_POST['room_id'] ?? 0);
+        $targetTypeId = (int)($_POST['room_type_id'] ?? 0);
+        if ($targetRoomId > 0) {
+            $res = delete_room($pdo, $targetRoomId, (int)$currentAdmin['admin_id']);
+            set_flash($res['success'] ? 'success' : 'error', $res['success'] ? 'Room ' . ($res['room_number'] ?? '') . ' permanently deleted.' : ($res['error'] ?? 'Failed to delete room.'));
+        }
+        header('Location: rooms.php');
+        exit;
+    }
+
+    // ------------------------------------------
+    // ACTION: EDIT ROOM NUMBER
+    // ------------------------------------------
+    elseif ($postAction === 'update_room_number') {
+        if (!is_authorized(['admin'])) {
+            set_flash('error', 'Access denied. Only administrators can edit room numbers.');
+            header('Location: rooms.php?action=manage_rooms&id=' . $targetTypeId);
+            exit;
+        }
+        $targetRoomId = (int)($_POST['room_id'] ?? 0);
+        $targetTypeId = (int)($_POST['room_type_id'] ?? 0);
+        $newRoomNumber = trim($_POST['new_room_number'] ?? '');
+        if ($targetRoomId > 0 && $newRoomNumber !== '') {
+            $res = update_room_number($pdo, $targetRoomId, $newRoomNumber, (int)$currentAdmin['admin_id']);
+            set_flash($res['success'] ? 'success' : 'error', $res['success'] ? 'Room number updated to ' . $res['room_number'] . '.' : ($res['error'] ?? 'Failed to update room number.'));
         }
         header('Location: rooms.php?action=manage_rooms&id=' . $targetTypeId);
         exit;
@@ -371,8 +455,17 @@ elseif ($action === 'manage_rooms'):
         exit;
     }
 
-    // Fetch physical rooms
-    $stmt = $pdo->prepare('SELECT * FROM rooms WHERE room_type_id = :id ORDER BY room_number ASC');
+    // Fetch physical rooms with booking and occupancy context for deletion eligibility
+    $stmt = $pdo->prepare('
+        SELECT r.*,
+            (SELECT COUNT(*) FROM booking_rooms br WHERE br.room_id = r.room_id) AS booking_refs,
+            (SELECT COUNT(*) FROM booking_rooms br
+             JOIN bookings b ON b.booking_id = br.booking_id
+             WHERE br.room_id = r.room_id AND b.booking_status = "checked_in") AS occupied_count
+        FROM rooms r
+        WHERE r.room_type_id = :id
+        ORDER BY r.room_number ASC
+    ');
     $stmt->execute([':id' => $roomTypeId]);
     $physicalRooms = $stmt->fetchAll();
 ?>
@@ -443,7 +536,8 @@ elseif ($action === 'manage_rooms'):
                             <th style="padding: 10px 14px;">Room Number</th>
                             <th style="padding: 10px 14px;">Current Status</th>
                             <th style="padding: 10px 14px;">Internal Notes</th>
-                            <th style="padding: 10px 14px; text-align: right;">Change Status</th>
+                            <th style="padding: 10px 14px; text-align: right;">Edit Room Number</th>
+                            <th style="padding: 10px 14px; text-align: right;">Actions</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -465,21 +559,81 @@ elseif ($action === 'manage_rooms'):
                                     <?= !empty($r['notes']) ? e($r['notes']) : '<span style="color:#BDBDBD;">—</span>' ?>
                                 </td>
                                 <td style="padding: 12px 14px; text-align: right;">
-                                    <form action="rooms.php" method="POST" style="display: inline-block;">
+                                    <!-- Edit Room Number (admin only) -->
+                                    <?php if (is_authorized(['admin'])): ?>
+                                    <form action="rooms.php" method="POST" style="display: inline-block; margin-bottom: 6px;">
                                         <?= csrf_field() ?>
-                                        <input type="hidden" name="action" value="update_physical_room_status">
+                                        <input type="hidden" name="action" value="update_room_number">
                                         <input type="hidden" name="room_id" value="<?= (int)$r['room_id'] ?>">
                                         <input type="hidden" name="room_type_id" value="<?= (int)$currentType['room_type_id'] ?>">
-                                        <select 
-                                            name="status" 
-                                            onchange="this.form.submit()" 
-                                            style="padding: 5px 8px; border-radius: 5px; font-size: 0.82rem; border: 1px solid rgba(0,0,0,0.15); cursor: pointer;"
+                                        <input 
+                                            type="text" 
+                                            name="new_room_number" 
+                                            value="<?= e($r['room_number']) ?>"
+                                            placeholder="New number"
+                                            style="width: 90px; padding: 4px 8px; border: 1.5px solid rgba(0,0,0,0.12); border-radius: 4px; font-size: 0.82rem;"
                                         >
-                                            <option value="active" <?= $r['status'] === 'active' ? 'selected' : '' ?>>Set: Active</option>
-                                            <option value="maintenance" <?= $r['status'] === 'maintenance' ? 'selected' : '' ?>>Set: Maintenance</option>
-                                            <option value="inactive" <?= $r['status'] === 'inactive' ? 'selected' : '' ?>>Set: Inactive</option>
-                                        </select>
+                                        <button type="submit" class="btn-secondary btn-sm" style="padding: 4px 8px; font-size: 0.78rem;">Save</button>
                                     </form>
+                                    <?php else: ?>
+                                    <span style="font-size: 0.78rem; color: var(--muted);">—</span>
+                                    <?php endif; ?>
+                                </td>
+                                <td style="padding: 12px 14px; text-align: right;">
+                                    <div style="display: flex; gap: 4px; flex-wrap: wrap;">
+                                        <!-- Status dropdown (admin/manager only) -->
+                                        <?php if (is_authorized(['admin', 'manager'])): ?>
+                                        <form action="rooms.php" method="POST" style="display: inline-block;">
+                                            <?= csrf_field() ?>
+                                            <input type="hidden" name="action" value="update_physical_room_status">
+                                            <input type="hidden" name="room_id" value="<?= (int)$r['room_id'] ?>">
+                                            <input type="hidden" name="room_type_id" value="<?= (int)$currentType['room_type_id'] ?>">
+                                            <select 
+                                                name="status" 
+                                                onchange="this.form.submit()" 
+                                                style="padding: 4px 6px; border-radius: 4px; font-size: 0.78rem; border: 1px solid rgba(0,0,0,0.15); cursor: pointer;"
+                                            >
+                                                <option value="active" <?= $r['status'] === 'active' ? 'selected' : '' ?>>Active</option>
+                                                <option value="maintenance" <?= $r['status'] === 'maintenance' ? 'selected' : '' ?>>Maintenance</option>
+                                                <option value="inactive" <?= $r['status'] === 'inactive' ? 'selected' : '' ?>>Inactive</option>
+                                            </select>
+                                        </form>
+                                        <?php else: ?>
+                                        <span style="font-size: 0.78rem; color: var(--muted);"><?= ucfirst($r['status']) ?></span>
+                                        <?php endif; ?>
+
+                                        <!-- Deactivate / Reactivate (admin only) -->
+                                        <?php if (is_authorized(['admin'])): ?>
+                                        <?php if ($r['status'] !== 'inactive'): ?>
+                                        <form action="rooms.php" method="POST" style="display: inline-block; margin-left: 4px;" onsubmit="return confirm('Deactivate room <?= e($r['room_number']) ?>? It will no longer be bookable, but can be reactivated later.');">
+                                            <?= csrf_field() ?>
+                                            <input type="hidden" name="action" value="deactivate_room">
+                                            <input type="hidden" name="room_id" value="<?= (int)$r['room_id'] ?>">
+                                            <input type="hidden" name="room_type_id" value="<?= (int)$currentType['room_type_id'] ?>">
+                                            <button type="submit" class="btn-secondary btn-sm" style="padding: 4px 8px; font-size: 0.78rem; color: #B42318;">Deactivate</button>
+                                        </form>
+                                        <?php else: ?>
+                                        <form action="rooms.php" method="POST" style="display: inline-block; margin-left: 4px;">
+                                            <?= csrf_field() ?>
+                                            <input type="hidden" name="action" value="reactivate_room">
+                                            <input type="hidden" name="room_id" value="<?= (int)$r['room_id'] ?>">
+                                            <input type="hidden" name="room_type_id" value="<?= (int)$currentType['room_type_id'] ?>">
+                                            <button type="submit" class="btn-secondary btn-sm" style="padding: 4px 8px; font-size: 0.78rem; color: #027A48;">Reactivate</button>
+                                        </form>
+                                        <?php endif; ?>
+
+                                        <!-- Permanently delete (admin only) -->
+                                        <?php if ($r['status'] === 'inactive'): ?>
+                                        <form action="rooms.php" method="POST" style="display: inline-block; margin-left: 4px;" onsubmit="return confirmRoomDelete(<?= (int)$r['room_id'] ?>, <?= e($r['room_number']) ?>, <?= (int)($r['booking_refs'] ?? 0) ?>, <?= (int)($r['occupied_count'] ?? 0) ?>);">
+                                            <?= csrf_field() ?>
+                                            <input type="hidden" name="action" value="delete_room">
+                                            <input type="hidden" name="room_id" value="<?= (int)$r['room_id'] ?>">
+                                            <input type="hidden" name="room_type_id" value="<?= (int)$currentType['room_type_id'] ?>">
+                                            <button type="submit" class="btn-secondary btn-sm" style="padding: 4px 8px; font-size: 0.78rem; color: #7F1D1D; background: #FEF2F2; border: 1px solid #FECACA;">Delete</button>
+                                        </form>
+                                        <?php endif; ?>
+                                        <?php endif; ?>
+                                    </div>
                                 </td>
                             </tr>
                         <?php endforeach; ?>
@@ -627,5 +781,23 @@ else:
     </div>
 
 <?php endif; ?>
+
+<script>
+function confirmRoomDelete(roomId, roomName, bookingRefs, occupiedCount) {
+    var messages = [];
+    if (occupiedCount > 0) {
+        messages.push('Room ' + roomName + ' is currently occupied by a checked-in guest and cannot be deleted.');
+    }
+    if (bookingRefs > 0) {
+        messages.push('Room ' + roomName + ' has ' + bookingRefs + ' existing booking record(s) and cannot be permanently deleted.');
+    }
+    if (messages.length > 0) {
+        messages.push('Use "Deactivate" instead to temporarily remove the room from inventory.');
+        alert(messages.join('\\n'));
+        return false;
+    }
+    return confirm('PERMANENTLY delete room ' + roomName + '? This cannot be undone.');
+}
+</script>
 
 <?php require_once __DIR__ . '/../includes/admin_footer.php'; ?>

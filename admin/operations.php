@@ -10,7 +10,7 @@ require_once __DIR__ . '/../includes/helpers.php';
 require_once __DIR__ . '/../includes/payment_functions.php';
 require_once __DIR__ . '/../includes/operations_functions.php';
 
-require_admin_login();
+require_admin_login(['admin', 'manager', 'receptionist']);
 $currentAdmin = get_current_admin();
 $adminId = (int)$currentAdmin['admin_id'];
 
@@ -52,6 +52,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $res = update_room_housekeeping($pdo, $roomId, $hkStatus, $adminId, $notes);
         set_flash($res['success'] ? 'success' : 'error', $res['success'] ? 'Room housekeeping status updated.' : ($res['error'] ?? 'Failed to update housekeeping.'));
     } elseif ($action === 'update_room_status' && $roomId > 0) {
+        if (!is_authorized(['admin', 'manager'])) {
+            set_flash('error', 'Access denied. Only administrators and managers can change room operational status.');
+            header('Location: operations.php');
+            exit;
+        }
         $opStatus = $_POST['room_status'] ?? 'active';
         $notes    = trim($_POST['notes'] ?? '');
         $res = update_room_operational_status($pdo, $roomId, $opStatus, $adminId, $notes);

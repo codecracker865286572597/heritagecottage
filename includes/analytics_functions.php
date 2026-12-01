@@ -19,7 +19,13 @@ require_once __DIR__ . '/helpers.php';
 function resolve_report_date_range(string $preset = 'this_month', ?string $customStart = null, ?string $customEnd = null): array
 {
     $today = date('Y-m-d');
-    $allowedPresets = ['today', 'yesterday', 'this_week', 'this_month', 'this_year', 'custom'];
+    $allowedPresets = [
+        'today', 'yesterday',
+        'this_week', 'last_week',
+        'this_month', 'last_month',
+        'this_year', 'last_year',
+        'custom'
+    ];
     if (!in_array($preset, $allowedPresets, true)) {
         $preset = 'this_month';
     }
@@ -44,10 +50,29 @@ function resolve_report_date_range(string $preset = 'this_month', ?string $custo
             $label = 'This Week (' . date('d M', strtotime($start)) . ' – ' . date('d M Y', strtotime($end)) . ')';
             break;
 
+        case 'last_week':
+            $start = date('Y-m-d', strtotime('monday last week'));
+            $end   = date('Y-m-d', strtotime('sunday last week'));
+            $label = 'Last Week (' . date('d M', strtotime($start)) . ' – ' . date('d M Y', strtotime($end)) . ')';
+            break;
+
+        case 'last_month':
+            $start = date('Y-m-01', strtotime('first day of last month'));
+            $end   = date('Y-m-t', strtotime('last day of last month'));
+            $label = 'Last Month (' . date('M Y', strtotime($start)) . ')';
+            break;
+
         case 'this_year':
             $start = date('Y-01-01');
             $end   = $today;
             $label = 'This Year (' . date('Y') . ')';
+            break;
+
+        case 'last_year':
+            $lastYr = (int)date('Y') - 1;
+            $start  = $lastYr . '-01-01';
+            $end    = $lastYr . '-12-31';
+            $label  = 'Last Year (' . $lastYr . ')';
             break;
 
         case 'custom':
@@ -88,9 +113,9 @@ function resolve_report_date_range(string $preset = 'this_month', ?string $custo
 }
 
 /**
- * Booking statistics and daily booking trends within the selected creation window.
+ * Booking statistics, status distribution, and trends (daily/weekly/monthly) within the selected creation window.
  */
-function get_booking_analytics(PDO $pdo, string $startDate, string $endDate): array
+function get_booking_analytics(PDO $pdo, string $startDate, string $endDate, string $granularity = 'daily'): array
 {
     $stmt = $pdo->prepare('
         SELECT
@@ -113,16 +138,24 @@ function get_booking_analytics(PDO $pdo, string $startDate, string $endDate): ar
         WHERE check_in >= CURDATE() AND booking_status IN ("pending", "confirmed")
     ')->fetchColumn();
 
-    $trendStmt = $pdo->prepare('
+    if ($granularity === 'monthly') {
+        $groupExpr = 'DATE_FORMAT(created_at, "%Y-%m")';
+    } elseif ($granularity === 'weekly') {
+        $groupExpr = 'DATE_FORMAT(created_at, "%x-W%v")';
+    } else {
+        $groupExpr = 'DATE(created_at)';
+    }
+
+    $trendStmt = $pdo->prepare("
         SELECT
-            DATE(created_at) AS trend_date,
+            {$groupExpr} AS trend_date,
             COUNT(*) AS bookings_count,
-            COALESCE(SUM(CASE WHEN booking_status != "cancelled" THEN total_amount ELSE 0 END), 0) AS booking_value
+            COALESCE(SUM(CASE WHEN booking_status != 'cancelled' THEN total_amount ELSE 0 END), 0) AS booking_value
         FROM bookings
         WHERE DATE(created_at) BETWEEN :start AND :end
-        GROUP BY DATE(created_at)
-        ORDER BY trend_date ASC
-    ');
+        GROUP BY {$groupExpr}
+        ORDER BY MIN(created_at) ASC
+    ");
     $trendStmt->execute([':start' => $startDate, ':end' => $endDate]);
 
     return [
@@ -140,11 +173,72 @@ function get_booking_analytics(PDO $pdo, string $startDate, string $endDate): ar
 }
 
 /**
+ * Paginated booking performance list for Booking Reports table.
+ */
+function get_booking_performance_list(PDO $pdo, string $startDate, string $endDate, int $page = 1, int $perPage = 15): array
+{
+    $page    = max(1, $page);
+    $perPage = max(1, min(100, $perPage));
+    $offset  = ($page - 1) * $perPage;
+
+    $cntStmt = $pdo->prepare('SELECT COUNT(*) FROM bookings WHERE DATE(created_at) BETWEEN :start AND :end');
+    $cntStmt->execute([':start' => $startDate, ':end' => $endDate]);
+    $totalRows = (int)$cntStmt->fetchColumn();
+
+    $stmt = $pdo->prepare('
+        SELECT
+            b.booking_id,
+            b.booking_reference,
+            b.guest_name,
+            b.created_at,
+            b.check_in,
+            b.check_out,
+            b.booking_status,
+            b.total_amount,
+            GROUP_CONCAT(DISTINCT CONCAT(rt.type_name, " (#", r.room_number, ")") SEPARATOR ", ") AS room_label,
+            COALESCE(vp.verified_sum, 0) AS verified_paid,
+            COALESCE(vp.pending_cnt, 0) AS pending_cnt
+        FROM bookings b
+        LEFT JOIN booking_rooms br ON br.booking_id = b.booking_id
+        LEFT JOIN rooms r ON r.room_id = br.room_id
+        LEFT JOIN room_types rt ON rt.room_type_id = r.room_type_id
+        LEFT JOIN (
+            SELECT
+                booking_id,
+                GREATEST(0,
+                    SUM(CASE WHEN payment_status = "verified" THEN amount ELSE 0 END) -
+                    SUM(CASE WHEN payment_status = "refunded" THEN amount ELSE 0 END)
+                ) AS verified_sum,
+                COUNT(CASE WHEN payment_status = "pending" THEN 1 END) AS pending_cnt
+            FROM payments
+            GROUP BY booking_id
+        ) vp ON vp.booking_id = b.booking_id
+        WHERE DATE(b.created_at) BETWEEN :start AND :end
+        GROUP BY b.booking_id
+        ORDER BY b.created_at DESC
+        LIMIT :lim OFFSET :off
+    ');
+    $stmt->bindValue(':start', $startDate, PDO::PARAM_STR);
+    $stmt->bindValue(':end', $endDate, PDO::PARAM_STR);
+    $stmt->bindValue(':lim', $perPage, PDO::PARAM_INT);
+    $stmt->bindValue(':off', $offset, PDO::PARAM_INT);
+    $stmt->execute();
+
+    return [
+        'rows'        => $stmt->fetchAll(),
+        'total_rows'  => $totalRows,
+        'page'        => $page,
+        'per_page'    => $perPage,
+        'total_pages' => max(1, (int)ceil($totalRows / $perPage)),
+    ];
+}
+
+/**
  * Revenue, verified collections, refunds, outstanding balances, and payment method breakdown.
  */
-function get_revenue_analytics(PDO $pdo, string $startDate, string $endDate): array
+function get_revenue_analytics(PDO $pdo, string $startDate, string $endDate, string $granularity = 'daily'): array
 {
-    // Verified, pending, and refunded totals by payment receipt date
+    // Verified, pending, and refunded totals by payment receipt/verification date
     $pStmt = $pdo->prepare('
         SELECT
             COALESCE(SUM(CASE WHEN payment_status = "verified" THEN amount ELSE 0 END), 0) AS verified_collected,
@@ -174,18 +268,36 @@ function get_revenue_analytics(PDO $pdo, string $startDate, string $endDate): ar
     $mStmt->execute([':start' => $startDate, ':end' => $endDate]);
     $methodBreakdown = $mStmt->fetchAll();
 
-    // Daily verified revenue trend
-    $tStmt = $pdo->prepare('
+    $verifiedCollected = round((float)($pRow['verified_collected'] ?? 0), 2);
+    foreach ($methodBreakdown as &$mb) {
+        $mb['total_amount'] = round((float)$mb['total_amount'], 2);
+        $mb['share_pct']    = $verifiedCollected > 0
+            ? round(($mb['total_amount'] / $verifiedCollected) * 100, 1)
+            : 0.0;
+    }
+    unset($mb);
+
+    // Verified revenue trend (daily / weekly / monthly)
+    $dateExpr = 'COALESCE(payment_date, created_at)';
+    if ($granularity === 'monthly') {
+        $groupExpr = "DATE_FORMAT({$dateExpr}, '%Y-%m')";
+    } elseif ($granularity === 'weekly') {
+        $groupExpr = "DATE_FORMAT({$dateExpr}, '%x-W%v')";
+    } else {
+        $groupExpr = "DATE({$dateExpr})";
+    }
+
+    $tStmt = $pdo->prepare("
         SELECT
-            DATE(COALESCE(payment_date, created_at)) AS trend_date,
+            {$groupExpr} AS trend_date,
             COUNT(*) AS payment_count,
             COALESCE(SUM(amount), 0) AS verified_amount
         FROM payments
-        WHERE payment_status = "verified"
-          AND DATE(COALESCE(payment_date, created_at)) BETWEEN :start AND :end
-        GROUP BY DATE(COALESCE(payment_date, created_at))
-        ORDER BY trend_date ASC
-    ');
+        WHERE payment_status = 'verified'
+          AND DATE({$dateExpr}) BETWEEN :start AND :end
+        GROUP BY {$groupExpr}
+        ORDER BY MIN({$dateExpr}) ASC
+    ");
     $tStmt->execute([':start' => $startDate, ':end' => $endDate]);
     $revenueTrend = $tStmt->fetchAll();
 
@@ -198,9 +310,14 @@ function get_revenue_analytics(PDO $pdo, string $startDate, string $endDate): ar
             COALESCE(SUM(GREATEST(0, b.total_amount - COALESCE(vp.verified_sum, 0))), 0) AS outstanding_balance
         FROM bookings b
         LEFT JOIN (
-            SELECT booking_id, SUM(amount) AS verified_sum
+            SELECT
+                booking_id,
+                GREATEST(0,
+                    SUM(CASE WHEN payment_status = "verified" THEN amount ELSE 0 END) -
+                    SUM(CASE WHEN payment_status = "refunded" THEN amount ELSE 0 END)
+                ) AS verified_sum
             FROM payments
-            WHERE payment_status = "verified"
+            WHERE payment_status IN ("verified", "refunded")
             GROUP BY booking_id
         ) vp ON vp.booking_id = b.booking_id
         WHERE b.booking_status != "cancelled"
@@ -233,21 +350,54 @@ function get_revenue_analytics(PDO $pdo, string $startDate, string $endDate): ar
     $verifiedCollected = round((float)($pRow['verified_collected'] ?? 0), 2);
     $refundedAmount    = round((float)($pRow['refunded_amount'] ?? 0), 2);
 
+    // Bookings with outstanding balances (non-cancelled, created in period)
+    $obStmt = $pdo->prepare('
+        SELECT
+            b.booking_id,
+            b.booking_reference,
+            b.guest_name,
+            b.total_amount,
+            b.booking_status,
+            b.check_in,
+            b.check_out,
+            COALESCE(vp.verified_sum, 0) AS verified_paid,
+            GREATEST(0, b.total_amount - COALESCE(vp.verified_sum, 0)) AS outstanding_balance
+        FROM bookings b
+        LEFT JOIN (
+            SELECT
+                booking_id,
+                GREATEST(0,
+                    SUM(CASE WHEN payment_status = "verified" THEN amount ELSE 0 END) -
+                    SUM(CASE WHEN payment_status = "refunded" THEN amount ELSE 0 END)
+                ) AS verified_sum
+            FROM payments
+            WHERE payment_status IN ("verified", "refunded")
+            GROUP BY booking_id
+        ) vp ON vp.booking_id = b.booking_id
+        WHERE b.booking_status != "cancelled"
+          AND DATE(b.created_at) BETWEEN :start AND :end
+          AND (b.total_amount - COALESCE(vp.verified_sum, 0)) > 0.009
+        ORDER BY outstanding_balance DESC, b.check_in ASC
+        LIMIT 100
+    ');
+    $obStmt->execute([':start' => $startDate, ':end' => $endDate]);
+
     return [
-        'verified_collected'  => $verifiedCollected,
-        'pending_amount'      => round((float)($pRow['pending_amount'] ?? 0), 2),
-        'refunded_amount'     => $refundedAmount,
-        'net_revenue'         => max(0.00, round($verifiedCollected - $refundedAmount, 2)),
-        'verified_count'      => (int)($pRow['verified_count'] ?? 0),
-        'pending_count'       => (int)($pRow['pending_count'] ?? 0),
-        'refunded_count'      => (int)($pRow['refunded_count'] ?? 0),
-        'unpaid_count'        => (int)($sRow['unpaid_count'] ?? 0),
-        'partial_count'       => (int)($sRow['partial_count'] ?? 0),
-        'paid_count'          => (int)($sRow['paid_count'] ?? 0),
-        'outstanding_balance' => round((float)($sRow['outstanding_balance'] ?? 0), 2),
-        'method_breakdown'    => $methodBreakdown,
-        'daily_trend'         => $revenueTrend,
-        'payment_history'     => $hStmt->fetchAll(),
+        'verified_collected'   => $verifiedCollected,
+        'pending_amount'       => round((float)($pRow['pending_amount'] ?? 0), 2),
+        'refunded_amount'      => $refundedAmount,
+        'net_revenue'          => max(0.00, round($verifiedCollected - $refundedAmount, 2)),
+        'verified_count'       => (int)($pRow['verified_count'] ?? 0),
+        'pending_count'        => (int)($pRow['pending_count'] ?? 0),
+        'refunded_count'       => (int)($pRow['refunded_count'] ?? 0),
+        'unpaid_count'         => (int)($sRow['unpaid_count'] ?? 0),
+        'partial_count'        => (int)($sRow['partial_count'] ?? 0),
+        'paid_count'           => (int)($sRow['paid_count'] ?? 0),
+        'outstanding_balance'  => round((float)($sRow['outstanding_balance'] ?? 0), 2),
+        'method_breakdown'     => $methodBreakdown,
+        'daily_trend'          => $revenueTrend,
+        'payment_history'      => $hStmt->fetchAll(),
+        'outstanding_bookings' => $obStmt->fetchAll(),
     ];
 }
 
@@ -335,6 +485,39 @@ function get_occupancy_analytics(PDO $pdo, string $startDate, string $endDate): 
         }
     }
 
+    // Most frequently booked individual rooms in period
+    $topRoomsStmt = $pdo->prepare('
+        SELECT
+            r.room_id,
+            r.room_number,
+            rt.type_name,
+            r.status,
+            COUNT(DISTINCT b.booking_id) AS bookings_count,
+            COALESCE(SUM(
+                CASE WHEN b.booking_id IS NOT NULL THEN
+                    GREATEST(0, DATEDIFF(
+                        LEAST(b.check_out, DATE_ADD(:end_dt3, INTERVAL 1 DAY)),
+                        GREATEST(b.check_in, :start_dt3)
+                    ))
+                ELSE 0 END
+            ), 0) AS room_nights
+        FROM rooms r
+        JOIN room_types rt ON rt.room_type_id = r.room_type_id
+        LEFT JOIN booking_rooms br ON br.room_id = r.room_id
+        LEFT JOIN bookings b ON b.booking_id = br.booking_id
+            AND b.booking_status IN ("confirmed", "checked_in", "completed")
+            AND b.check_in <= :end_dt4
+            AND b.check_out > :start_dt4
+        GROUP BY r.room_id
+        ORDER BY room_nights DESC, bookings_count DESC, r.room_number ASC
+    ');
+    $topRoomsStmt->execute([
+        ':start_dt3' => $startDate,
+        ':end_dt3'   => $endDate,
+        ':start_dt4' => $startDate,
+        ':end_dt4'   => $endDate,
+    ]);
+
     return [
         'total_rooms'           => (int)($inv['total_rooms'] ?? 0),
         'active_rooms'          => $activeRooms,
@@ -347,6 +530,7 @@ function get_occupancy_analytics(PDO $pdo, string $startDate, string $endDate): 
         'occupied_room_nights'  => $occupiedRoomNights,
         'occupancy_pct'         => $occupancyPct,
         'daily_series'          => $dailySeries,
+        'most_booked_rooms'     => $topRoomsStmt->fetchAll(),
     ];
 }
 
@@ -383,9 +567,14 @@ function get_room_performance_report(PDO $pdo, string $startDate, string $endDat
             AND b.check_in <= :end_dt2
             AND b.check_out > :start_dt2
         LEFT JOIN (
-            SELECT booking_id, SUM(amount) AS verified_sum
+            SELECT
+                booking_id,
+                GREATEST(0,
+                    SUM(CASE WHEN payment_status = "verified" THEN amount ELSE 0 END) -
+                    SUM(CASE WHEN payment_status = "refunded" THEN amount ELSE 0 END)
+                ) AS verified_sum
             FROM payments
-            WHERE payment_status = "verified"
+            WHERE payment_status IN ("verified", "refunded")
             GROUP BY booking_id
         ) vp ON vp.booking_id = b.booking_id
         GROUP BY rt.room_type_id
@@ -433,9 +622,14 @@ function get_guest_analytics(PDO $pdo, string $startDate, string $endDate): arra
             ) AS prior_bookings_count
         FROM bookings b
         LEFT JOIN (
-            SELECT booking_id, SUM(amount) AS verified_sum
+            SELECT
+                booking_id,
+                GREATEST(0,
+                    SUM(CASE WHEN payment_status = "verified" THEN amount ELSE 0 END) -
+                    SUM(CASE WHEN payment_status = "refunded" THEN amount ELSE 0 END)
+                ) AS verified_sum
             FROM payments
-            WHERE payment_status = "verified"
+            WHERE payment_status IN ("verified", "refunded")
             GROUP BY booking_id
         ) vp ON vp.booking_id = b.booking_id
         WHERE b.booking_status != "cancelled"
@@ -465,20 +659,40 @@ function get_guest_analytics(PDO $pdo, string $startDate, string $endDate): arra
         $totalBookings += (int)$g['bookings_in_period'];
     }
 
+    // Guest activity trend by booking date
+    $gtStmt = $pdo->prepare('
+        SELECT
+            DATE(created_at) AS trend_date,
+            COUNT(DISTINCT LOWER(TRIM(guest_email))) AS unique_guests,
+            COUNT(*) AS bookings_count
+        FROM bookings
+        WHERE booking_status != "cancelled"
+          AND DATE(created_at) BETWEEN :start AND :end
+        GROUP BY DATE(created_at)
+        ORDER BY trend_date ASC
+    ');
+    $gtStmt->execute([':start' => $startDate, ':end' => $endDate]);
+
     return [
         'total_unique_guests' => count($guests),
         'new_guests'          => $newGuests,
         'returning_guests'    => $returningGuests,
         'avg_length_of_stay'  => $totalBookings > 0 ? round($totalNights / $totalBookings, 1) : 0.0,
         'top_guests'          => array_slice($guests, 0, 25),
+        'guest_trend'         => $gtStmt->fetchAll(),
     ];
 }
 
 /**
  * Assemble complete analytics payload for dashboard and exports.
  */
-function build_full_analytics_report(PDO $pdo, string $preset = 'this_month', ?string $customStart = null, ?string $customEnd = null): array
+function build_full_analytics_report(PDO $pdo, string $preset = 'this_month', ?string $customStart = null, ?string $customEnd = null, string $granularity = 'daily'): array
 {
+    $allowedGran = ['daily', 'weekly', 'monthly'];
+    if (!in_array($granularity, $allowedGran, true)) {
+        $granularity = 'daily';
+    }
+
     $range = resolve_report_date_range($preset, $customStart, $customEnd);
     $start = $range['start_date'];
     $end   = $range['end_date'];
@@ -486,9 +700,10 @@ function build_full_analytics_report(PDO $pdo, string $preset = 'this_month', ?s
     return [
         'hotel_name'       => 'Heritage Cottage Hotel',
         'generated_at'     => date('Y-m-d H:i:s'),
+        'granularity'      => $granularity,
         'range'            => $range,
-        'bookings'         => get_booking_analytics($pdo, $start, $end),
-        'revenue'          => get_revenue_analytics($pdo, $start, $end),
+        'bookings'         => get_booking_analytics($pdo, $start, $end, $granularity),
+        'revenue'          => get_revenue_analytics($pdo, $start, $end, $granularity),
         'occupancy'        => get_occupancy_analytics($pdo, $start, $end),
         'room_performance' => get_room_performance_report($pdo, $start, $end),
         'guests'           => get_guest_analytics($pdo, $start, $end),

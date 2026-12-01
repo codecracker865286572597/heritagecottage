@@ -1,9 +1,9 @@
 <?php
 
-$host = 'localhost';
-$dbname = 'heritage_cottage';
-$username = 'root';
-$password = '';
+$host     = getenv('DB_HOST') ?: 'localhost';
+$dbname   = getenv('DB_NAME') ?: 'heritage_cottage';
+$username = getenv('DB_USER') ?: 'root';
+$password = getenv('DB_PASS') ?: '';
 
 try {
     $pdo = new PDO(

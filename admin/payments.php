@@ -103,6 +103,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     // ------------------------------------------
+    // ACTION: REFUND PAYMENT
+    // ------------------------------------------
+    elseif ($action === 'refund_payment') {
+        $paymentId = (int)($_POST['payment_id'] ?? 0);
+        $refundAmount = filter_var($_POST['refund_amount'] ?? 0, FILTER_VALIDATE_FLOAT);
+        $reason = trim($_POST['refund_reason'] ?? '');
+        $externalRef = trim($_POST['external_reference'] ?? '');
+
+        if ($paymentId > 0 && $refundAmount !== false && $refundAmount > 0 && $reason !== '') {
+            $res = refund_payment($pdo, $paymentId, $refundAmount, $reason, (int)$currentAdmin['admin_id'], $externalRef);
+            if ($res['success']) {
+                set_flash('success', 'Refund of ' . format_price($refundAmount) . ' recorded for payment #' . $paymentId . '. Refund ID: #' . $res['refund_id'] . '.');
+            } else {
+                set_flash('error', $res['error'] ?? 'Unable to process refund.');
+            }
+        } else {
+            set_flash('error', 'Invalid refund request. Amount must be greater than zero and a reason is required.');
+        }
+        header('Location: payments.php' . (!empty($_SERVER['QUERY_STRING']) ? '?' . $_SERVER['QUERY_STRING'] : ''));
+        exit;
+    }
+
+    // ------------------------------------------
     // ACTION: HARD DELETION IS PROHIBITED
     // ------------------------------------------
     elseif ($action === 'delete_payment') {
@@ -379,6 +402,16 @@ require_once __DIR__ . '/../includes/admin_header.php';
                                 <?php endif; ?>
 
                                 <a href="booking-details.php?id=<?= (int)$p['booking_id'] ?>" class="btn-secondary btn-sm" title="View Booking Details">View</a>
+                                <?php if ($p['payment_status'] === 'verified'): ?>
+                                <form action="payments.php<?= !empty($_SERVER['QUERY_STRING']) ? '?' . e($_SERVER['QUERY_STRING']) : '' ?>" method="POST" style="display:inline; margin-left: 6px;" onsubmit="var amt = prompt('Refund amount (TZS):'); if (!amt || isNaN(amt) || parseFloat(amt) <= 0) return false; this.refund_amount.value = amt; var r = prompt('Refund reason:'); if (!r) return false; this.refund_reason.value = r;">
+                                    <?= csrf_field() ?>
+                                    <input type="hidden" name="action" value="refund_payment">
+                                    <input type="hidden" name="payment_id" value="<?= (int)$p['payment_id'] ?>">
+                                    <input type="hidden" name="refund_amount" value="">
+                                    <input type="hidden" name="refund_reason" value="">
+                                    <button type="submit" class="btn-secondary btn-sm" style="font-size: 0.72rem; color: #B42318;" title="Refund this payment">💸 Refund</button>
+                                </form>
+                                <?php endif; ?>
                             </td>
                         </tr>
                     <?php endforeach; ?>
